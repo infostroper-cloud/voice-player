@@ -159,7 +159,7 @@ def split_sentences(text: str) -> list:
     """Предложения и строки; исходный текст каждого сохраняется для подсветки."""
     out = []
     for line in text.splitlines():
-        for s in re.split(r"(?<=[.!?…])\s+", line):
+        for s in re.split(r"(?<!^\d)(?<!^\d\d)(?<=[.!?…])\s+", line):
             s = s.strip()
             if re.search(r"\w", s):
                 out.append(s)

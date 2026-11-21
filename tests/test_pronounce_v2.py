@@ -104,6 +104,24 @@ class TestPronunciationV2(unittest.TestCase):
         self.assertEqual(seen_voices[0], "piper:ru_RU-dmitri-medium")
         self.assertNotEqual(seen_voices[1], "piper:ru_RU-dmitri-medium")
 
+    def test_cyrillic_abbrev_case_sensitive_keeps_preposition_po(self):
+        out = vp_text._apply_pronounce(
+            "Все файлы сверены по списку и ПО обновлено.",
+            vp_text.DEFAULT_PRONOUNCE,
+        )
+        self.assertIn("по списку", out)
+        self.assertIn("пэ-о обновлено", out)
+
+    def test_inline_code_numbers_and_empty_brackets_cleaned(self):
+        cleaned = vp_text._clean_for_tts(
+            "Плюс `ffmpeg` на 120–200 символов (   ), вместо 2,000, путь `D:\\OneDrive\\audio`."
+        )
+        self.assertIn("ffmpeg", cleaned)
+        self.assertIn("120 — 200", cleaned)
+        self.assertIn("2000", cleaned)
+        self.assertIn("audio", cleaned)
+        self.assertNotIn("(", cleaned)
+
 
 if __name__ == "__main__":
     unittest.main()

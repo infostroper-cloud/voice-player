@@ -105,6 +105,7 @@ class _KokoroRuG2P:
         return " ".join(p.strip() for p in parts if p.strip())
 
     def _text_to_ids_uncached(self, text: str) -> tuple:
+        text = re.sub(r"(?m)^(\d{1,2})\.\s+", r"\1, ", text)  # «1. Текст» читаем плавно, без обрыва «Один.»
         spoken = vp_piper.speakable(text)
         bracketed = self._mod.RuG2P._brackets(spoken)
         marked = self._mod._plus_to_acute(self._accent.process_all(bracketed))

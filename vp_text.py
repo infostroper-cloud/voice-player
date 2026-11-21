@@ -68,6 +68,9 @@ DEFAULT_PRONOUNCE: dict[str, str] = {
     "XSS": "икс-эс-эс", "SEO": "сео", "DMG": "ди-эм-джи", "EXE": "экзе",
     "ZIP": "зип", "JSONL": "джейсон-эл", "ZSTD": "зэт-эс-ти-ди",
     "PyInstaller": "Пай-инсталлер", "Homebrew": "Хоумбрю", "brew": "брю",
+    "ElevenLabs": "Илевен-лабс", "CapCut": "Капкат", "OneDrive": "Уан-драйв",
+    "FFmpeg": "эф-эф-эм-пег", "3D": "три-дэ", "2D": "два-дэ",
+    "MP3": "эм-пи-три", "WAV": "вав",
     "webhook": "вебхук", "endpoint": "эндпоинт", "payload": "пейлоад",
     "fallback": "фоллбэк", "timeout": "таймаут", "retry": "ретрай",
     "daemon": "демон", "cron": "крон", "worker": "воркер",
@@ -106,7 +109,12 @@ def _apply_pronounce(t: str, pronounce: dict | None = None) -> str:
         # Не кириллизуем чисто английский/иностранный текст, если ключ латинский, а значение кириллическое
         if not has_cyr and k.isascii() and any("а" <= ch.lower() <= "я" or ch.lower() == "ё" for ch in v):
             continue
-        t = re.sub(r"(?<!\w)" + re.escape(k) + r"(?!\w)", v, t, flags=re.IGNORECASE)
+        # Кириллические аббревиатуры в верхнем регистре («ПО», «ОС», «ИП») и короткие латинские (<=2, «OS», «AI»)
+        # сопоставляем строго с учётом регистра, чтобы предлог «по» не превращался в «пэ-о».
+        has_cyr_k = any("А" <= ch <= "Я" or ch == "Ё" for ch in k)
+        case_sensitive = (has_cyr_k and k == k.upper()) or (k.isascii() and len(k) <= 2 and k.isupper())
+        flags = 0 if case_sensitive else re.IGNORECASE
+        t = re.sub(r"(?<!\w)" + re.escape(k) + r"(?!\w)", v, t, flags=flags)
     return t
 
 
@@ -214,13 +222,22 @@ def _structure_for_speech(t: str) -> str:
     Каждая строка-мысль (пункт списка, заголовок) получает завершающий знак — иначе
     модель читает всё одной монотонной фразой. Переносы строк сохраняем для показа."""
     out = []
-    for line in t.split("\n"):
-        s = line.strip()
+    lines = t.split("\n")
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        i += 1
         if not s:
             out.append("")
             continue
         if re.fullmatch(r"[-=_·•*–—\s]{2,}", s):       # горизонтальный разделитель — выкинуть
             continue
+        if re.fullmatch(r"\d{1,2}\.", s):              # одинокий номер пункта «1.» склеить со следующей строкой
+            while i < len(lines) and not lines[i].strip():
+                i += 1
+            if i < len(lines):
+                s = f"{s} {lines[i].strip()}"
+                i += 1
         s = re.sub(r"^[\-–—•▪◦·]\s+", "", s)           # маркер списка в начале строки убрать
         if not s:
             continue
@@ -249,6 +266,8 @@ def _strip_noise_tokens(t: str) -> str:
 def _smart_normalize(t: str) -> str:
     """Привести текст к «человеческому» произношению: символы → смысл, мусор убрать."""
     t = _apply_pronounce(t)                                    # словарь произношения
+    t = re.sub(r"\b(\d{1,3}),(\d{3})\b", r"\1\2", t)           # 2,000 → 2000 (не по цифрам)
+    t = re.sub(r"(?<!\d[.\-/])(\d+)\s*[–—]\s*(\d+)(?![.\-/]\d)", r"\1 — \2", t)  # 120–200 → 120 — 200
     t = re.sub(r"https?://\S+", " ссылка ", t)                 # URL → «ссылка» (до чистки путей)
     t = _strip_noise_tokens(t)                                 # хэши/пути/UUID/упоминания → смысл или прочь
     t = re.sub(r"\bv(\d+(?:\.\d+)+)\b", r"версия \1", t)       # v1.2.24 → «версия 1.2.24»
@@ -322,6 +341,19 @@ def _md_tables_to_text(t: str) -> str:
     return "\n".join(out)
 
 
+def _inline_code_to_speech(m: re.Match) -> str:
+    """Короткие читаемые токены в `...` (имена команд, файлов) сохраняем в речи, длинный код убираем."""
+    inner = m.group(0)[1:-1].strip()
+    if not inner or "\n" in inner or len(inner) > 45:
+        return " "
+    if any(tok in inner for tok in ("{", "}", ";", "=>", "==", "!=", "<=", ">=", "&&", "||", "()")):
+        return " "
+    if "\\" in inner or ("/" in inner and inner.count("/") >= 2):
+        tail = re.split(r"[\\/]+", inner.rstrip("\\/"))[-1]
+        return tail if (tail and len(tail) <= 32 and " " not in tail) else " файл "
+    return inner
+
+
 def _clean_for_tts(s: str, include_reasoning: bool = False) -> str:
     t = s
     if not include_reasoning:
@@ -330,11 +362,17 @@ def _clean_for_tts(s: str, include_reasoning: bool = False) -> str:
         t = re.sub(r"(?i)</?think>", "\n", t)
     t = normalize_tables(t)                        # таблицы из Excel, терминала, одной строкой
     t = re.sub(r"```[\s\S]*?```", " ", t)
-    t = re.sub(r"`[^`]*`", " ", t)
+    t = re.sub(r"`[^`]*`", _inline_code_to_speech, t)
     t = _md_tables_to_text(t)                      # таблицы → читаемые строки (до удаления |)
     t = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", t)
     t = re.sub(r"[*#>`_]", "", t)
     t = t.replace("|", " ")                        # уцелевшие одиночные | (не таблица)
+    t = re.sub(r"\(\s*[,;·•–—]*\s*\)", " ", t)     # пустые скобки после вырезки кода/ссылок
+    t = re.sub(r"\[\s*[,;·•–—]*\s*\]", " ", t)
+    t = re.sub(r"«\s*»", " ", t)
+    t = re.sub(r"\(\s*,\s*", "(", t)
+    t = re.sub(r"\s*,\s*\)", ")", t)
+    t = re.sub(r",\s*,+", ",", t)
     t = _smart_normalize(t)
     t = _structure_for_speech(t)                   # смысловые предложения (интонация/паузы)
     # сохранить переносы строк (таблицы/списки), схлопнуть только лишние пробелы
