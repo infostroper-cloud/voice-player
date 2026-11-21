@@ -864,6 +864,8 @@ class VoicePlayerApp:
         self._wave_anim_after = None
         self._row_wave_canvases: list[tk.Canvas] = []
         self._iid_by_item_id: dict[str, str] = {}
+        self._dismissed_order: list[str] = []
+        self._dismissed_hashes: set[str] = set()
         self._spawn_render_workers(workers=1)   # 1 поток: без параллельных запросов к edge-tts,
                                                 # иначе Microsoft троттлит одновременные соединения → таймауты
         self._trans_queue: queue.Queue = queue.Queue()
@@ -993,6 +995,28 @@ class VoicePlayerApp:
         except Exception as e:
             log_line(f"save pinned/fav error: {e}")
 
+    @staticmethod
+    def _item_dismiss_key(source: str, text: str) -> str:
+        import hashlib
+        return hashlib.sha1(f"{source}\0{(text or '').strip()}".encode("utf-8")).hexdigest()[:16]
+
+    def _mark_dismissed(self, items) -> None:
+        """Запомнить удалённые пользователем реплики, чтобы watcher/F5 не подтягивали их заново."""
+        order = getattr(self, "_dismissed_order", None)
+        seen = getattr(self, "_dismissed_hashes", None)
+        if order is None or seen is None:
+            order, seen = [], set()
+            self._dismissed_order, self._dismissed_hashes = order, seen
+        for it in items:
+            raw = getattr(it, "raw_text", None) or getattr(it, "text", "")
+            k = self._item_dismiss_key(getattr(it, "source", ""), raw)
+            if k not in seen:
+                seen.add(k)
+                order.append(k)
+        if len(order) > 500:
+            del order[:-500]
+            self._dismissed_hashes = set(order)
+
     # ------------------ ВСЯ очередь (восстанавливается при перезапуске) ------------------
     def _save_session(self):
         """Сохранить весь список реплик, чтобы при следующем открытии он был как был.
@@ -1014,7 +1038,8 @@ class VoicePlayerApp:
                 live = [it for it in live if id(it) in recent or it.pinned or it.favorite]
             cur_id = (self.queue_items[self.current_idx].id
                       if 0 <= self.current_idx < len(self.queue_items) else "")
-            payload = json.dumps({"items": [rec(it) for it in live], "current": cur_id},
+            payload = json.dumps({"items": [rec(it) for it in live], "current": cur_id,
+                                  "dismissed": getattr(self, "_dismissed_order", [])[-500:]},
                                  ensure_ascii=False)
             if payload == getattr(self, "_last_saved_session_json", None) and SESSION_FILE.exists():
                 return
@@ -1034,6 +1059,9 @@ class VoicePlayerApp:
         try:
             data = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
             recs = data.get("items", [])
+            dismissed = [str(x) for x in (data.get("dismissed") or [])][-500:]
+            self._dismissed_order = dismissed
+            self._dismissed_hashes = set(dismissed)
         except Exception:
             recs = []
         if not recs:
@@ -5540,13 +5568,18 @@ class VoicePlayerApp:
         if not autoplay_allow:
             self.var_autoplay.set(False)
         try:
+            dismissed = getattr(self, "_dismissed_hashes", set())
             for d in items:
+                src = d.get("source") or "codex"
+                txt = d.get("text") or ""
+                if dismissed and self._item_dismiss_key(src, txt) in dismissed:
+                    continue
                 it = self.enqueue(
-                    source=d.get("source") or "codex",
+                    source=src,
                     author=d.get("author") or "AI",
                     time_str=d.get("time") or time.strftime("%H:%M"),
                     date_str=d.get("date") or time.strftime("%d.%m.%Y"),
-                    text=d.get("text") or "",
+                    text=txt,
                     prompt=d.get("prompt") or "",
                     title=d.get("title") or "",
                     dedup=True,
@@ -5591,6 +5624,7 @@ class VoicePlayerApp:
         except Exception: pass
         # закреплённые (📌) НЕ удаляем — они остаются в очереди
         kept = [it for it in self.queue_items if it.pinned and not it.deleted]
+        self._mark_dismissed([it for it in self.queue_items if not (it.pinned and not it.deleted)])
         for it in kept:
             it.played = False
         self.queue_items = kept
@@ -6152,12 +6186,16 @@ class VoicePlayerApp:
         if not idxs:
             return
         cur_deleted = False
+        removed = []
         for idx in idxs:
             if 0 <= idx < len(self.queue_items):
                 self.queue_items[idx].deleted = True
                 self.queue_items[idx].pinned = False   # удаление снимает закрепление
+                removed.append(self.queue_items[idx])
                 if idx == self.current_idx:
                     cur_deleted = True
+        if removed:
+            self._mark_dismissed(removed)
         if cur_deleted:
             try: self.player.stop()
             except Exception: pass
@@ -6168,15 +6206,19 @@ class VoicePlayerApp:
 
     def _delete_played(self):
         """Удалить все прослушанные реплики (кроме закреплённых)."""
-        n = 0
+        removed = []
         for it in self.queue_items:
             if it.played and not it.deleted and not it.pinned and self._source_allows_base(it):
-                it.deleted = True; n += 1
+                it.deleted = True; removed.append(it)
+        n = len(removed)
+        if removed:
+            self._mark_dismissed(removed)
         if 0 <= self.current_idx < len(self.queue_items) and self.queue_items[self.current_idx].deleted:
             try: self.player.stop()
             except Exception: pass
             self.btn_toggle.configure(text=self._g_play)
             self.current_idx = -1
+        self._save_session()
         self._set_status(f"удалено прослушанных: {n}", ok=True)
         self._render_list()
 

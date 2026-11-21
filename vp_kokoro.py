@@ -162,6 +162,23 @@ def _split_ids(ids: list, limit: int = MAX_IPA_LEN) -> list:
     return [ids[i:i + limit] for i in range(0, len(ids), limit)]
 
 
+def _master_audio(audio, np):
+    """Мягкая студийная обработка: убрать DC-offset, смягчить резкие высокие, выровнять громкость."""
+    if audio.size < 4:
+        return audio
+    audio = audio - float(np.mean(audio))
+    # Лёгкое сглаживание резких espeak-сибилянтов (>7 кГц при 24 кГц)
+    smoothed = audio.copy()
+    smoothed[1:] = 0.88 * audio[1:] + 0.12 * audio[:-1]
+    rms = float(np.sqrt(np.mean(smoothed * smoothed)))
+    if rms > 1e-4:
+        gain = min(2.4, max(0.7, 0.15 / rms))
+        smoothed = smoothed * gain
+    # Мягкий лимитер вместо жёсткого клиппинга
+    norm = float(np.tanh(1.15))
+    return (np.tanh(smoothed * 1.15) / norm) * 0.90
+
+
 def synthesize(text: str, voice: str, mp3_path: Path) -> list:
     """Синтезировать речь в mp3 и вернуть тайминги предложений [(start, end, sentence)]."""
     import lameenc
@@ -189,7 +206,8 @@ def synthesize(text: str, voice: str, mp3_path: Path) -> list:
                 audio = np.asarray(sess.run(None, feed)[0], dtype=np.float32).reshape(-1)
                 if audio.size == 0:
                     continue
-                fade = min(72, audio.size // 4)
+                audio = _master_audio(audio, np)
+                fade = min(96, audio.size // 4)
                 if fade > 1:
                     ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
                     audio = audio.copy()
@@ -200,7 +218,8 @@ def synthesize(text: str, voice: str, mp3_path: Path) -> list:
                 t += audio_i16.size / SAMPLE_RATE
             if t > start:
                 marks.append((start, t, sentence))
-                gap = int(SENTENCE_PAUSE_S * SAMPLE_RATE)
+                pause_s = SENTENCE_PAUSE_S + (0.08 if sentence.rstrip().endswith(("?", "!")) else 0.0)
+                gap = int(pause_s * SAMPLE_RATE)
                 pcm += b"\0\0" * gap
                 t += gap / SAMPLE_RATE
 

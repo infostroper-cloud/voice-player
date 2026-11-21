@@ -122,6 +122,21 @@ class TestPronunciationV2(unittest.TestCase):
         self.assertIn("audio", cleaned)
         self.assertNotIn("(", cleaned)
 
+    def test_prosody_ranges_versions_and_sha256(self):
+        vp_text._PRONOUNCE.update(vp_text.DEFAULT_PRONOUNCE)
+        cleaned = vp_text._clean_for_tts("Сценарий 3.0 проверен от 120–200 символов по SHA-256.")
+        self.assertIn("3 ноль", cleaned)
+        self.assertIn("от 120 до 200", cleaned)
+        self.assertIn("ша двести пятьдесят шесть", cleaned)
+
+    def test_kokoro_master_audio_normalizes_and_clips(self):
+        import numpy as np
+        import vp_kokoro
+        raw = np.array([0.05, -0.05, 0.2, -0.2, 0.1, -0.1], dtype=np.float32)
+        out = vp_kokoro._master_audio(raw, np)
+        self.assertEqual(out.shape, raw.shape)
+        self.assertLessEqual(float(np.max(np.abs(out))), 0.91)
+
 
 if __name__ == "__main__":
     unittest.main()
