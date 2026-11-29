@@ -258,6 +258,35 @@ class RenderParts(unittest.TestCase):
         self.assertEqual(item.parts_done, [full])
         self.assertEqual(item.parts_fed, 1)
 
+    def test_no_audio_received_retries_three_times_and_recovers(self):
+        attempts = {"n": 0}
+        orig_sleep = self.app.vp_tts.time.sleep
+
+        class NoAudioReceived(Exception):
+            pass
+
+        def flaky_synth(text, rate, path, voice):
+            attempts["n"] += 1
+            if attempts["n"] < 3:
+                raise NoAudioReceived("No audio was received. Please verify that your parameters are correct.")
+            Path(path).write_bytes(b"ID3ok")
+            return [(0.0, 1.0, text)], []
+
+        item = self.item()
+        item.text = "Короткая проверка повтора."
+        self.app.vp_tts.time.sleep = lambda _s: None
+        try:
+            self.app.vp_tts.render_audio_blocking(
+                item, voice="en-US-AndrewMultilingualNeural",
+                audio_dir=Path(self.tmp.name), synthesize_fn=flaky_synth,
+            )
+        finally:
+            self.app.vp_tts.time.sleep = orig_sleep
+
+        self.assertEqual(attempts["n"], 3)
+        self.assertTrue(item.audio_ready)
+        self.assertIsNone(item.audio_error)
+
 
 class Integrations(unittest.TestCase):
     def setUp(self):

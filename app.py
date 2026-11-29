@@ -5789,7 +5789,8 @@ class VoicePlayerApp:
                 return
             err = (item.audio_error or "").lower()
             network = any(k in err for k in ("timeout", "connect", "getaddrinfo", "temporar",
-                                             "ssl", "reset", "disconnected", "пустой файл", "name or service"))
+                                             "ssl", "reset", "disconnected", "пустой файл", "name or service",
+                                             "noaudioreceived", "no audio was received"))
             if network and not self._net_offline:
                 self._net_offline = True
                 self._set_status("нет связи с озвучкой — реплики ждут, озвучу как вернётся сеть", ok=False)
@@ -5889,7 +5890,8 @@ class VoicePlayerApp:
             return False
         err = (item.audio_error or "").lower()
         transient = any(k in err for k in ("timeout", "connect", "ssl", "temporar",
-                                           "reset", "got disconnected", "пустой файл"))
+                                           "reset", "got disconnected", "пустой файл",
+                                           "noaudioreceived", "no audio was received"))
         if not transient:
             return False                             # «пустой текст» и пр. — не повторяем
         if item.render_attempts >= TTS_AUTO_RETRY:

@@ -344,7 +344,7 @@ def _synthesize_with_retries(
     synth = synthesize_fn or _synthesize
     last_err = "render failed"
     is_local = vp_piper.is_local(voice) or vp_kokoro.is_local(voice)
-    max_retries = 0 if is_local else 1
+    max_retries = 0 if is_local else 2
     for attempt in range(1, max_retries + 2):
         if cancel_evt is not None and cancel_evt.is_set():
             raise RuntimeError("cancelled")
@@ -366,7 +366,7 @@ def _synthesize_with_retries(
             raise RuntimeError("cancelled")
         log_line(f"render FAIL [{item_id}] {mp3_file.stem} attempt={attempt}/{max_retries+1}: {last_err}")
         if attempt <= max_retries:
-            delay = 0.6
+            delay = 0.8 * attempt
             if cancel_evt is not None:
                 if cancel_evt.wait(delay):
                     raise RuntimeError("cancelled")
