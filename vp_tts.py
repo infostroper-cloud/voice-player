@@ -27,7 +27,7 @@ AUDIO_DIR: Path = Path(".")
 TTS_VOICE: str = "en-US-BrianMultilingualNeural"
 TTS_RATE: str = "+0%"
 TTS_TIMEOUT_S: int = 90
-TTS_PARALLEL_PARTS: int = 2
+TTS_PARALLEL_PARTS: int = 4
 _PIPER_OK: bool = False
 
 _tts_tls = threading.local()
@@ -124,7 +124,7 @@ def _synthesize_inproc(text: str, rate: str, mp3_path: Path, voice: Optional[str
 
     async def _run():
         last_err = None
-        for branches, conn_to, recv_to in ((1, 8, 15), (2, 10, 20)):
+        for branches, conn_to, recv_to in ((1, 5, 10), (2, 7, 14)):
             if branches == 1:
                 try:
                     data, sents, words = await _fetch_once(conn_to, recv_to)
@@ -366,7 +366,7 @@ def _synthesize_with_retries(
             raise RuntimeError("cancelled")
         log_line(f"render FAIL [{item_id}] {mp3_file.stem} attempt={attempt}/{max_retries+1}: {last_err}")
         if attempt <= max_retries:
-            delay = 0.8 * attempt
+            delay = 0.4 * attempt
             if cancel_evt is not None:
                 if cancel_evt.wait(delay):
                     raise RuntimeError("cancelled")
