@@ -276,6 +276,7 @@ class StreamPlayer:
     def __init__(self):
         self._lock = threading.RLock()
         self._stream = None
+        self._device = None       # рабочий индекс устройства вывода (None = по умолчанию)
         self._src = None          # исходный PCM (N, ch) float32
         self._sr = self._PLAY_SR
         self._ch = self._PLAY_CH
@@ -533,17 +534,7 @@ class StreamPlayer:
         if need_new:
             try:
                 self._open_stream(dec.sample_rate, dec.nchannels)
-            except Exception as e:
-                # Переинициализируем PortAudio: в Windows при смене/сне аудиоустройства
-                # таблица устройств устаревает (MME error 32 / PaErrorCode -9999).
-                try:
-                    _sd._terminate()
-                    _sd._initialize()
-                    self._open_stream(dec.sample_rate, dec.nchannels)
-                    need_new = False
-                except Exception:
-                    pass
-            if need_new and self._stream is None:
+            except Exception:
                 fallback_sr = None
                 fallback_ch = dec.nchannels
                 try:
@@ -583,6 +574,7 @@ class StreamPlayer:
                     self._stretched_up_to = head_end2
                     self._tsm = (None if head_end2 >= total2 else tsm2)
                     head_end, total = head_end2, total2
+                self._open_stream(dec2.sample_rate, dec2.nchannels)
                 self._open_stream(dec2.sample_rate, dec2.nchannels)
         if head_end < total:
             self._speed_evt.set()
@@ -627,21 +619,79 @@ class StreamPlayer:
                 self._speed_evt.set()
             return True
 
+    def _try_start_stream(self, device, sr: int, ch: int, kw: dict):
+        st = _sd.OutputStream(device=device, samplerate=sr, channels=ch,
+                              dtype="float32", callback=self._callback, **kw)
+        st.start()
+        return st
+
     def _open_stream(self, sr: int = None, ch: int = None):
         self._close_stream()
         with self._lock:
             sr = sr or self._sr
             ch = ch or self._ch
+            dev = self._device
         kw = {"blocksize": 2048}
         if sys.platform == "darwin":
             # На macOS CoreAudio: увеличенный буфер (2048 фреймов ≈ 46 мс при 44.1 kHz)
             # исключает треск/хрип из-за пауз GIL при работе Tkinter и TTS.
             kw["latency"] = "high"
-        st = _sd.OutputStream(samplerate=sr, channels=ch,
-                              dtype="float32", callback=self._callback, **kw)
-        st.start()
+        st = None
+        last_err = None
+        try:
+            st = self._try_start_stream(dev, sr, ch, kw)
+        except Exception as e:
+            last_err = e
+            # В Windows при смене/сне Bluetooth-наушников (WH-1000XM4 и др.)
+            # MME часто даёт error 32; переинициализируем PortAudio и пробуем
+            # то же устройство через DirectSound / WASAPI.
+            try:
+                _sd._terminate()
+                _sd._initialize()
+            except Exception:
+                pass
+            with self._lock:
+                self._device = None
+            try:
+                st = self._try_start_stream(None, sr, ch, kw)
+                dev = None
+            except Exception as e2:
+                last_err = e2
+                try:
+                    def_name = ""
+                    try:
+                        def_name = str(_sd.query_devices(kind="output").get("name") or "")
+                    except Exception:
+                        pass
+                    prefix = def_name[:18].lower()
+                    all_devs = _sd.query_devices()
+                    # Приоритет: то же устройство в DirectSound/WASAPI, затем прочие DirectSound/WASAPI
+                    def _rank(item):
+                        idx, d = item
+                        api = str(_sd.query_hostapis(d["hostapi"]).get("name") or "").lower()
+                        name = str(d.get("name") or "").lower()
+                        same = 0 if (prefix and prefix in name) else 1
+                        api_prio = 0 if "directsound" in api else (1 if "wasapi" in api else 2)
+                        return (same, api_prio, idx)
+                    cands = sorted(
+                        [(i, d) for i, d in enumerate(all_devs) if int(d.get("max_output_channels") or 0) >= ch],
+                        key=_rank,
+                    )
+                    for idx, _d in cands:
+                        try:
+                            st = self._try_start_stream(idx, sr, ch, kw)
+                            dev = idx
+                            log_line(f"StreamPlayer fallback device={idx} ({_d.get('name')})")
+                            break
+                        except Exception:
+                            continue
+                except Exception:
+                    pass
+        if st is None:
+            raise last_err
         with self._lock:
             self._stream = st
+            self._device = dev
 
     def _close_stream(self):
         with self._lock:
