@@ -534,23 +534,35 @@ class StreamPlayer:
             try:
                 self._open_stream(dec.sample_rate, dec.nchannels)
             except Exception as e:
-                # На macOS CoreAudio (Bluetooth/внешние ЦАПы) иногда не принимает 24000 Hz:
-                # пробуем default_samplerate устройства вывода и передекодируем.
+                # Переинициализируем PortAudio: в Windows при смене/сне аудиоустройства
+                # таблица устройств устаревает (MME error 32 / PaErrorCode -9999).
+                try:
+                    _sd._terminate()
+                    _sd._initialize()
+                    self._open_stream(dec.sample_rate, dec.nchannels)
+                    need_new = False
+                except Exception:
+                    pass
+            if need_new and self._stream is None:
                 fallback_sr = None
+                fallback_ch = dec.nchannels
                 try:
                     dev_info = _sd.query_devices(kind="output")
                     dsr = int(dev_info.get("default_samplerate") or 0)
                     if dsr > 0 and dsr != dec.sample_rate:
                         fallback_sr = dsr
+                    if int(dev_info.get("max_output_channels") or 0) >= 2 and dec.nchannels == 1:
+                        fallback_ch = 2
                 except Exception:
                     pass
-                if not fallback_sr:
-                    log_line(f"StreamPlayer open error: {e}")
-                    raise
+                if not fallback_sr and fallback_ch == dec.nchannels:
+                    fallback_sr = 44100 if dec.sample_rate != 44100 else 48000
+                    fallback_ch = 2
+                fallback_sr = fallback_sr or dec.sample_rate
                 dec2 = _miniaudio.decode_file(
                     str(path),
                     output_format=_miniaudio.SampleFormat.FLOAT32,
-                    nchannels=self._PLAY_CH,
+                    nchannels=fallback_ch,
                     sample_rate=fallback_sr,
                 )
                 pcm2 = _np.array(dec2.samples, dtype=_np.float32).reshape(-1, dec2.nchannels)
@@ -561,7 +573,7 @@ class StreamPlayer:
                     out2 = pcm2.copy()
                 else:
                     head_end2 = min(total2, dec2.sample_rate * self._HEAD_STRETCH_S)
-                    tsm2 = _wsola(channels=dec2.nchannels, speed=speed)
+                    tsm2 = self._make_wsola(dec2.nchannels, speed)
                     out2 = self._stretch(pcm2[:head_end2], speed, tsm=tsm2, flush=(head_end2 >= total2))
                 with self._lock:
                     if self._gen != cur_gen:
@@ -636,13 +648,17 @@ class StreamPlayer:
             st = self._stream
             self._stream = None
         if st is not None:
-            # ВАЖНО: закрываем поток ВНЕ self._lock, иначе PortAudio ждёт завершения
-            # _callback, а _callback ждёт self._lock → нативный дедлок драйвера звука!
-            try:
-                st.abort()
-                st.close()
-            except Exception:
-                pass
+            # ВАЖНО: закрываем поток ВНЕ self._lock и с таймаутом, иначе PortAudio
+            # может зависнуть в abort() при отключении устройства или выходе.
+            def _abort_close():
+                try:
+                    st.abort()
+                    st.close()
+                except Exception:
+                    pass
+            t = threading.Thread(target=_abort_close, daemon=True)
+            t.start()
+            t.join(0.4)
 
     def pause(self):
         with self._lock:

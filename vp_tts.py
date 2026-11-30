@@ -151,7 +151,7 @@ def _synthesize_inproc(text: str, rate: str, mp3_path: Path, voice: Optional[str
         raise last_err or RuntimeError("NoAudioReceived")
 
     loop = _get_tts_loop()
-    return loop.run_until_complete(asyncio.wait_for(_run(), timeout=TTS_TIMEOUT_S))
+    return loop.run_until_complete(asyncio.wait_for(_run(), timeout=min(TTS_TIMEOUT_S, 35)))
 
 
 # Скрипт для дочернего python-процесса: пишет mp3 и JSON-тайминги. Изолирует сеть
@@ -198,7 +198,7 @@ def _synthesize(text: str, rate: str, mp3_path: Path, voice: Optional[str] = Non
     try:
         return _synthesize_inproc(text, rate, mp3_path, voice)
     except Exception as e:
-        if getattr(sys, "frozen", False) or type(e).__name__ == "NoAudioReceived":
+        if getattr(sys, "frozen", False) or type(e).__name__ in ("NoAudioReceived", "TimeoutError"):
             raise
         log_line(f"tts inproc fallback ({voice}): {type(e).__name__}: {e}"[:200])
 
