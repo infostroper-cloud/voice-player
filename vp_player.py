@@ -263,6 +263,86 @@ class AfPlayer:
         return 0.0
 
 
+_SKIP_AUDIO_NAMES = (
+    "переназначение звуковых",
+    "первичный звуковой",
+    "первичный драйвер записи",
+    "microsoft sound mapper",
+    "primary sound",
+)
+
+
+def list_audio_devices(kind: str = "output", refresh: bool = False) -> list[str]:
+    """Вернуть чистый список уникальных имён аудиоустройств (kind='output'|'input')."""
+    if _sd is None:
+        return []
+    if refresh:
+        try:
+            _sd._terminate()
+            _sd._initialize()
+        except Exception:
+            pass
+    ch_key = "max_output_channels" if kind == "output" else "max_input_channels"
+    seen: list[str] = []
+    try:
+        devs = _sd.query_devices()
+        # Сначала собираем DirectSound/WASAPI (у них полные, не обрезанные до 31 символа имена)
+        def _api_prio(d):
+            api = str(_sd.query_hostapis(d["hostapi"]).get("name") or "").lower()
+            if "directsound" in api:
+                return 0
+            if "wasapi" in api:
+                return 1
+            if "mme" in api:
+                return 2
+            return 3
+        for d in sorted(devs, key=_api_prio):
+            if int(d.get(ch_key) or 0) <= 0:
+                continue
+            api = str(_sd.query_hostapis(d["hostapi"]).get("name") or "").lower()
+            if "wdm-ks" in api:
+                continue
+            name = re.sub(r"[\r\n]+", " ", str(d.get("name") or "")).strip() if "re" in globals() else str(d.get("name") or "").replace("\r", " ").replace("\n", " ").strip()
+            low = name.lower()
+            if not name or any(low.startswith(s) for s in _SKIP_AUDIO_NAMES):
+                continue
+            if any(low == x.lower() or x.lower().startswith(low[:20]) or low.startswith(x[:20].lower()) for x in seen):
+                continue
+            seen.append(name)
+    except Exception:
+        return []
+    return seen
+
+
+def find_audio_device_index(kind: str, name: str, min_channels: int = 1):
+    """Найти индекс sounddevice для устройства по имени (предпочитая DirectSound/WASAPI)."""
+    target = (name or "").strip().lower()
+    if not target or _sd is None:
+        return None
+    ch_key = "max_output_channels" if kind == "output" else "max_input_channels"
+    prefix = target[:18]
+    try:
+        devs = _sd.query_devices()
+        cands = []
+        for idx, d in enumerate(devs):
+            if int(d.get(ch_key) or 0) < min_channels:
+                continue
+            dname = str(d.get("name") or "").strip().lower()
+            if not dname:
+                continue
+            if dname == target or (len(prefix) >= 8 and (dname.startswith(prefix) or target.startswith(dname[:18]))):
+                api = str(_sd.query_hostapis(d["hostapi"]).get("name") or "").lower()
+                exact = 0 if dname == target else 1
+                api_prio = 0 if "directsound" in api else (1 if "wasapi" in api else (2 if "mme" in api else 3))
+                cands.append((exact, api_prio, idx))
+        if cands:
+            cands.sort()
+            return cands[0][2]
+    except Exception:
+        pass
+    return None
+
+
 class StreamPlayer:
     """Плеер с time-stretch: скорость 0.5–2.0× меняется на лету без пересоздания файла
     и без изменения высоты голоса. Тяжёлый стретч идёт инкрементально (сначала 6 с,
@@ -277,6 +357,7 @@ class StreamPlayer:
         self._lock = threading.RLock()
         self._stream = None
         self._device = None       # рабочий индекс устройства вывода (None = по умолчанию)
+        self._preferred_device_name = ""  # имя выбранного пользователем устройства вывода
         self._src = None          # исходный PCM (N, ch) float32
         self._sr = self._PLAY_SR
         self._ch = self._PLAY_CH
@@ -619,6 +700,17 @@ class StreamPlayer:
                 self._speed_evt.set()
             return True
 
+    def set_preferred_device(self, name: str):
+        """Установить предпочитаемое устройство вывода по имени (пустая строка = системное)."""
+        clean = (name or "").strip()
+        with self._lock:
+            changed = (clean != self._preferred_device_name)
+            self._preferred_device_name = clean
+            if changed:
+                self._device = None
+        if changed:
+            self._close_stream()
+
     def _try_start_stream(self, device, sr: int, ch: int, kw: dict):
         st = _sd.OutputStream(device=device, samplerate=sr, channels=ch,
                               dtype="float32", callback=self._callback, **kw)
@@ -631,6 +723,9 @@ class StreamPlayer:
             sr = sr or self._sr
             ch = ch or self._ch
             dev = self._device
+            pref_name = self._preferred_device_name
+        if dev is None and pref_name:
+            dev = find_audio_device_index("output", pref_name, min_channels=ch)
         kw = {"blocksize": 2048}
         if sys.platform == "darwin":
             # На macOS CoreAudio: увеличенный буфер (2048 фреймов ≈ 46 мс при 44.1 kHz)

@@ -212,12 +212,38 @@ def ensure_espeak(voice: str = "") -> None:
         espeakbridge.set_voice(voice)
 
 
+_DEVICE_MODE = "auto"
+
+
+def set_device_mode(mode: str) -> None:
+    """Переключить режим вычислений для Piper (auto / gpu / cpu)."""
+    global _DEVICE_MODE
+    m = (mode or "auto").strip().lower()
+    if m not in ("auto", "gpu", "cpu"):
+        m = "auto"
+    with _lock:
+        if m != _DEVICE_MODE:
+            _DEVICE_MODE = m
+            _loaded.clear()
+
+
 def _voice_obj(voice: str):
     ensure_espeak()
     if voice not in _loaded:
         from piper import PiperVoice
         _loaded.clear()       # держим в памяти один голос
-        _loaded[voice] = PiperVoice.load(str(_ensure_model(voice)))
+        model_path = str(_ensure_model(voice))
+        use_cuda = False
+        if _DEVICE_MODE != "cpu":
+            try:
+                import onnxruntime as ort
+                use_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
+            except Exception:
+                use_cuda = False
+        try:
+            _loaded[voice] = PiperVoice.load(model_path, use_cuda=use_cuda)
+        except Exception:
+            _loaded[voice] = PiperVoice.load(model_path, use_cuda=False)
     return _loaded[voice]
 
 

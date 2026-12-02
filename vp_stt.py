@@ -42,7 +42,45 @@ def _ensure_whisper() -> bool:
 
 
 WHISPER_MODEL_SIZE = "base"   # tiny/base/small/medium — баланс скорость/качество
-_whisper_holder = {"model": None, "size": None, "lock": threading.Lock()}
+_whisper_holder = {"model": None, "size": None, "device": "", "lock": threading.Lock()}
+_DEVICE_MODE = "auto"         # "auto" (GPU -> CPU) | "gpu" | "cpu"
+
+
+def set_device_mode(mode: str) -> None:
+    """Переключить режим вычислений (auto / gpu / cpu); при смене сбрасывает кэш модели."""
+    global _DEVICE_MODE
+    m = (mode or "auto").strip().lower()
+    if m not in ("auto", "gpu", "cpu"):
+        m = "auto"
+    with _whisper_holder["lock"]:
+        if m != _DEVICE_MODE:
+            _DEVICE_MODE = m
+            _whisper_holder["model"] = None
+            _whisper_holder["size"] = None
+            _whisper_holder["device"] = ""
+
+
+def gpu_status() -> dict:
+    """Проверить доступность GPU для Whisper (CUDA) и ONNX Runtime (Kokoro/Piper)."""
+    cuda_ok = False
+    ort_gpu = False
+    try:
+        import ctranslate2
+        cuda_ok = ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        pass
+    try:
+        import onnxruntime as ort
+        provs = set(ort.get_available_providers())
+        ort_gpu = bool(provs & {"CUDAExecutionProvider", "DmlExecutionProvider", "CoreMLExecutionProvider"})
+    except Exception:
+        pass
+    return {
+        "cuda": cuda_ok,
+        "ort_gpu": ort_gpu,
+        "mode": _DEVICE_MODE,
+        "active_whisper": _whisper_holder.get("device") or "",
+    }
 
 
 def _get_whisper(size: str):
@@ -50,8 +88,24 @@ def _get_whisper(size: str):
         raise RuntimeError(f"faster-whisper не доступен: {_WHISPER_IMPORT_ERR}")
     with _whisper_holder["lock"]:
         if _whisper_holder["model"] is None or _whisper_holder["size"] != size:
-            _whisper_holder["model"] = _WhisperModel(size, device="cpu", compute_type="int8")
+            model = None
+            used_dev = "cpu"
+            if _DEVICE_MODE in ("auto", "gpu"):
+                try:
+                    import ctranslate2
+                    if ctranslate2.get_cuda_device_count() > 0:
+                        model = _WhisperModel(size, device="cuda", compute_type="float16")
+                        used_dev = "cuda"
+                except Exception as e:
+                    _log(f"Whisper GPU fallback -> CPU ({type(e).__name__}: {e})")
+                    model = None
+            if model is None:
+                model = _WhisperModel(size, device="cpu", compute_type="int8")
+                used_dev = "cpu"
+            _whisper_holder["model"] = model
             _whisper_holder["size"] = size
+            _whisper_holder["device"] = used_dev
+            _log(f"Whisper loaded: size={size} device={used_dev} mode={_DEVICE_MODE}")
         return _whisper_holder["model"]
 
 

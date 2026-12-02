@@ -37,6 +37,19 @@ _lock = vp_piper._lock
 _g2p = None
 _sessions = {}
 _styles = {}
+_DEVICE_MODE = "auto"
+
+
+def set_device_mode(mode: str) -> None:
+    """Переключить режим вычислений для Kokoro (auto / gpu / cpu)."""
+    global _DEVICE_MODE
+    m = (mode or "auto").strip().lower()
+    if m not in ("auto", "gpu", "cpu"):
+        m = "auto"
+    with _lock:
+        if m != _DEVICE_MODE:
+            _DEVICE_MODE = m
+            _sessions.clear()
 
 
 def is_local(voice: str) -> bool:
@@ -140,9 +153,18 @@ def _get_engine(voice: str):
         opts = ort.SessionOptions()
         opts.inter_op_num_threads = 1
         opts.intra_op_num_threads = min(4, max(2, (os.cpu_count() or 4) // 2))
-        _sessions[onnx_key] = ort.InferenceSession(
-            onnx_key, sess_options=opts, providers=["CPUExecutionProvider"]
-        )
+        provs = ["CPUExecutionProvider"]
+        if _DEVICE_MODE != "cpu":
+            avail = set(ort.get_available_providers())
+            gpu_provs = [p for p in ("CUDAExecutionProvider", "DmlExecutionProvider", "CoreMLExecutionProvider") if p in avail]
+            if gpu_provs:
+                provs = gpu_provs + ["CPUExecutionProvider"]
+        try:
+            _sessions[onnx_key] = ort.InferenceSession(onnx_key, sess_options=opts, providers=provs)
+        except Exception:
+            _sessions[onnx_key] = ort.InferenceSession(
+                onnx_key, sess_options=opts, providers=["CPUExecutionProvider"]
+            )
 
     if name not in _styles:
         _styles[name] = np.fromfile(str(style_path), dtype=np.float32).reshape(-1, 256)

@@ -203,6 +203,8 @@ from vp_player import (
     MciPlayer,
     AfPlayer,
     StreamPlayer,
+    list_audio_devices,
+    find_audio_device_index,
     _STREAM_OK,
 )
 try:
@@ -620,6 +622,8 @@ from vp_stt import (
     _write_wav,
     find_loopback_device,
     SystemRecorder,
+    set_device_mode as set_stt_device_mode,
+    gpu_status as stt_gpu_status,
 )
 vp_stt.set_logger(log_line)
 
@@ -794,6 +798,12 @@ class VoicePlayerApp:
         self.var_ai_intermediate_reasoning = tk.BooleanVar(value=self.prefs.get("ai_intermediate_reasoning", False))
         self.var_model     = tk.StringVar(value=self.prefs.get("whisper_model", WHISPER_MODEL_SIZE))
         self.var_translate = tk.BooleanVar(value=self.prefs.get("translate_en", False))
+        self.var_compute_device = tk.StringVar(value=self.prefs.get("compute_device", "auto"))
+        self.var_output_device = tk.StringVar(value=self.prefs.get("output_device", ""))
+        self.var_input_device = tk.StringVar(value=self.prefs.get("input_device", ""))
+        self._input_device_name = str(self.var_input_device.get() or "")
+        self.var_input_device.trace_add("write", lambda *_: setattr(self, "_input_device_name", self.var_input_device.get()))
+        self._apply_compute_device()
         # копии для фоновых потоков: читать tk-переменные не из главного потока нельзя
         # (до mainloop это падает с «main thread is not in main loop»)
         self._model_size  = self.var_model.get()
@@ -920,6 +930,8 @@ class VoicePlayerApp:
             self._stream_backend = False
             log_line("backend=AfPlayer (нативный системный плеер macOS/Linux)")
         self.player.set_volume(self.var_volume.get())
+        if hasattr(self.player, "set_preferred_device"):
+            self.player.set_preferred_device(self.var_output_device.get())
 
         self._build_ui()
 
@@ -1203,6 +1215,9 @@ class VoicePlayerApp:
                 "lang": self.var_lang.get() if hasattr(self, "var_lang") else "en",
                 "whisper_model": self.var_model.get(),
                 "translate_en": self.var_translate.get(),
+                "compute_device": self.var_compute_device.get() if hasattr(self, "var_compute_device") else "auto",
+                "output_device": self.var_output_device.get() if hasattr(self, "var_output_device") else "",
+                "input_device": self.var_input_device.get() if hasattr(self, "var_input_device") else "",
                 "text_font_size": getattr(self, "_text_font_size", 12),
                 "accent": self.prefs.get("accent", "#7ee2b8"),
                 "theme": self.var_theme.get() if hasattr(self, "var_theme") else "Тёмная",
@@ -2834,6 +2849,15 @@ class VoicePlayerApp:
         self._save_prefs()
         self._render_list()
 
+    def _apply_compute_device(self):
+        mode = self.var_compute_device.get() if hasattr(self, "var_compute_device") else "auto"
+        set_stt_device_mode(mode)
+        vp_kokoro.set_device_mode(mode)
+        vp_piper.set_device_mode(mode)
+
+    def _resolve_input_device(self):
+        return find_audio_device_index("input", getattr(self, "_input_device_name", ""))
+
     def _on_model_change(self, _e=None):
         self._save_prefs()
         # прогреем выбранную модель в фоне
@@ -2931,7 +2955,7 @@ class VoicePlayerApp:
             messagebox.showerror(APP_NAME, "Аудио-движок не установлен."); return
         if not self._recording:
             try:
-                self._recorder.start()
+                self._recorder.start(device=self._resolve_input_device())
                 self._recording = True
                 self.btn_record.configure(text="⏺ Стоп")
                 self._set_status("идёт запись с микрофона… нажми ещё раз для остановки", ok=True)
@@ -2996,7 +3020,8 @@ class VoicePlayerApp:
                         with self._live_lock:
                             self._live_frames.append(indata.copy())
                 self._live_stream = sd.InputStream(samplerate=16000, channels=1,
-                                                   dtype="float32", callback=cb)
+                                                   dtype="float32", callback=cb,
+                                                   device=self._resolve_input_device())
                 self._live_stream.start()
                 self._live_item = self.enqueue(source="file", author="🎙 Live",
                                                time_str=time.strftime("%H:%M"),
@@ -3470,7 +3495,7 @@ class VoicePlayerApp:
                 except Exception:
                     pass
             try:
-                self._recorder.start()
+                self._recorder.start(device=self._resolve_input_device())
                 self._recording_to_field = True
                 self.btn_dictate.configure(text="⏺ Стоп")
                 self._set_status("диктуй ответ… ещё раз — стоп", ok=True)
@@ -3629,7 +3654,8 @@ class VoicePlayerApp:
                 def cb(indata, frames, t, status):
                     if self._voicecmd:
                         self._vc_frames.append(indata.copy())
-                self._vc_stream = sd.InputStream(samplerate=16000, channels=1, dtype="float32", callback=cb)
+                self._vc_stream = sd.InputStream(samplerate=16000, channels=1, dtype="float32", callback=cb,
+                                                 device=self._resolve_input_device())
                 self._vc_stream.start()
                 threading.Thread(target=self._vc_worker, daemon=True, name="voicecmd").start()
                 self._set_status("голосовые команды: пауза / дальше / назад / повтори / быстрее / медленнее / стоп", ok=True)
@@ -4071,6 +4097,34 @@ class VoicePlayerApp:
             f = ttk.Frame(nb, padding=12); nb.add(f, text=title)
             f.columnconfigure(1, weight=1); return f
 
+        def _add_audio_device_row(parent, row_idx: int, label_text: str, kind: str, var_target: tk.StringVar, on_apply):
+            def_label = "По умолчанию (системное)"
+            ttk.Label(parent, text=label_text).grid(row=row_idx, column=0, sticky="w", pady=(10, 0))
+            box = ttk.Frame(parent)
+            box.grid(row=row_idx, column=1, sticky="ew", pady=(10, 0))
+            box.columnconfigure(0, weight=1)
+            cur_raw = str(var_target.get() or "").strip()
+            disp_var = tk.StringVar(value=cur_raw if cur_raw else def_label)
+            cmb = ttk.Combobox(box, textvariable=disp_var, state="readonly", width=26)
+            cmb.grid(row=0, column=0, sticky="ew")
+
+            def _refresh_devs(force=False):
+                devs = list_audio_devices(kind, refresh=force)
+                cmb.configure(values=[def_label] + devs)
+                if cur_raw and cur_raw not in devs and disp_var.get() == def_label:
+                    disp_var.set(def_label)
+
+            def _on_pick(_e=None):
+                val = disp_var.get().strip()
+                var_target.set("" if val == def_label else val)
+                on_apply()
+                self._save_prefs()
+
+            cmb.bind("<<ComboboxSelected>>", _on_pick)
+            ttk.Button(box, text="↻", width=3, style="Toggle.TButton",
+                       command=lambda: _refresh_devs(True)).grid(row=0, column=1, padx=(4, 0))
+            _refresh_devs(False)
+
         # — Воспроизведение —
         t1 = tab(vp_i18n.t("tab_playback"))
         ttk.Checkbutton(t1, text=vp_i18n.t("opt_autoplay"), variable=self.var_autoplay,
@@ -4096,6 +4150,11 @@ class VoicePlayerApp:
                         variable=self.var_auto_voice_lang,
                         command=lambda: (setattr(self, "_auto_voice_lang_on", self.var_auto_voice_lang.get()), self._save_prefs())).grid(
             row=52, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        _add_audio_device_row(
+            t1, 53, "🔊 Динамики / наушники", "output", self.var_output_device,
+            lambda: self.player.set_preferred_device(self.var_output_device.get())
+            if hasattr(self.player, "set_preferred_device") else None,
+        )
         ttk.Label(t1, text=vp_i18n.t("opt_sleep_timer")).grid(row=6, column=0, sticky="w", pady=(10, 0))
         off_lbl = vp_i18n.t("off")
         m_lbl = vp_i18n.t("min_short")
@@ -4138,6 +4197,38 @@ class VoicePlayerApp:
                         command=self._save_prefs).grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Label(t2, text=vp_i18n.t("whisper_hint"),
                   style="Dim.TLabel").grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        _add_audio_device_row(t2, 3, "🎤 Микрофон (ввод)", "input", self.var_input_device, lambda: None)
+        ttk.Label(t2, text="⚡ Вычисления (Whisper / TTS)").grid(row=4, column=0, sticky="w", pady=(10, 0))
+        _dev_labels = {
+            "auto": "Авто (GPU → CPU)",
+            "gpu": "Видеокарта (GPU)",
+            "cpu": "Процессор (CPU)",
+        }
+        _rev_dev_labels = {v: k for k, v in _dev_labels.items()}
+        cur_cmode = self.var_compute_device.get()
+        var_cdisp = tk.StringVar(value=_dev_labels.get(cur_cmode, _dev_labels["auto"]))
+        cmb_comp = ttk.Combobox(t2, textvariable=var_cdisp, state="readonly", width=22,
+                                values=list(_dev_labels.values()))
+        cmb_comp.grid(row=4, column=1, sticky="ew", pady=(10, 0))
+        lbl_gpu = ttk.Label(t2, text="", style="Dim.TLabel")
+        lbl_gpu.grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        def _update_gpu_label():
+            st = stt_gpu_status()
+            parts = []
+            parts.append("Whisper: GPU (CUDA)" if st["cuda"] else "Whisper: CPU")
+            parts.append("ONNX TTS: GPU" if st["ort_gpu"] else "ONNX TTS: CPU")
+            lbl_gpu.configure(text="Статус: " + " · ".join(parts) + f" · режим={st['mode']}")
+
+        def _on_compute_pick(_e=None):
+            code = _rev_dev_labels.get(var_cdisp.get(), "auto")
+            self.var_compute_device.set(code)
+            self._apply_compute_device()
+            self._save_prefs()
+            _update_gpu_label()
+
+        cmb_comp.bind("<<ComboboxSelected>>", _on_compute_pick)
+        _update_gpu_label()
 
         # — Оформление —
         t3 = tab(vp_i18n.t("tab_appearance"))
