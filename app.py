@@ -870,6 +870,7 @@ class VoicePlayerApp:
         self._loaded_gen = 0
         self._net_offline = False               # для спокойного, не пугающего статуса при потере сети
         self._rendering_item_id: Optional[str] = None
+        self._rendering_ids: set[str] = set()
         self._wave_phase: float = 0.0
         self._wave_anim_after = None
         self._row_wave_canvases: list[tk.Canvas] = []
@@ -2897,14 +2898,17 @@ class VoicePlayerApp:
             threading.Thread(target=self._preload_voice, args=(self._voice,), daemon=True, name="voice-preload").start()
         cur_item = self.queue_items[self.current_idx] if 0 <= self.current_idx < len(self.queue_items) else None
         requeued = 0
-        for it in self.queue_items:
+        ordered = list(reversed(self.queue_items)) if self.var_newest_first.get() else list(self.queue_items)
+        for it in ordered:
             if not it.deleted and not it.is_file and not it.played and it.rendered_voice:
                 expected = _resolve_item_voice(it, self._author_voices, self._voice)
                 if it.rendered_voice != expected:
                     self._reset_render_state(it)
-                    if it is cur_item or requeued < 1:
-                        self._q_put(it, 50)
-                        requeued += 1
+                    prio = 0 if it is cur_item else (50 if requeued < 3 else 120)
+                    self._q_put(it, prio)
+                    requeued += 1
+        if requeued:
+            self._request_render()
         self._save_prefs()
         self._set_status(f"голос по умолчанию: {self.var_voice.get()}", ok=True)
 
@@ -4739,12 +4743,14 @@ class VoicePlayerApp:
     def _is_item_rendering(self, item: Optional[Item]) -> bool:
         if item is None or item.deleted:
             return False
-        return bool((not item.audio_ready and not item.audio_error) or item.more_parts or item.transcribing)
+        active_ids = getattr(self, "_rendering_ids", None)
+        is_active = (item.id in active_ids) if active_ids is not None else (item.id == self._rendering_item_id)
+        return bool(is_active or item.transcribing)
 
     def _any_rendering(self) -> bool:
-        if self._rendering_item_id:
+        if getattr(self, "_rendering_ids", None) or self._rendering_item_id:
             return True
-        return any(self._is_item_rendering(it) for it in self.queue_items)
+        return any(it.transcribing for it in self.queue_items if not it.deleted)
 
     def _active_seek_item(self) -> Optional[Item]:
         if 0 <= self.current_idx < len(self.queue_items):
@@ -4752,9 +4758,10 @@ class VoicePlayerApp:
         p = getattr(self, "_panel_item", None)
         if p is not None and not p.deleted:
             return p
-        if self._rendering_item_id:
+        active_ids = getattr(self, "_rendering_ids", set())
+        if active_ids or self._rendering_item_id:
             for it in self.queue_items:
-                if it.id == self._rendering_item_id and not it.deleted:
+                if (it.id in active_ids or it.id == self._rendering_item_id) and not it.deleted:
                     return it
         return None
 
@@ -5566,6 +5573,7 @@ class VoicePlayerApp:
                         is_cur_active = (
                             (0 <= self.current_idx < len(self.queue_items) and self.queue_items[self.current_idx] is prev)
                             or (self._loaded_item is prev)
+                            or (prev.id in getattr(self, "_rendering_ids", ()))
                             or (getattr(self, "_rendering_item_id", None) == prev.id)
                             or prev.audio_ready
                             or bool(prev.parts_done)
@@ -5781,6 +5789,7 @@ class VoicePlayerApp:
             if getattr(self, "_speak_author_on", False) and item.source == "board" and item.author:
                 lead = self._disp_author(item.author)
             streaming = hasattr(self.player, "append_file")  # старый MCI-плеер ждёт весь файл
+            self._rendering_ids.add(item.id)
             self._rendering_item_id = item.id
             self._ui_after(self._schedule_wave_anim)
             def _should_yield(it, cur_prio=prio):
@@ -5801,8 +5810,9 @@ class VoicePlayerApp:
                                       brief=(self._brief_mode_on and item.source in AI_SOURCES),
                                       auto_voice_lang=self._auto_voice_lang_on)
             finally:
+                self._rendering_ids.discard(item.id)
                 if self._rendering_item_id == item.id:
-                    self._rendering_item_id = None
+                    self._rendering_item_id = next(iter(self._rendering_ids), None)
             if item.more_parts and not item.audio_error and not item.deleted and not self.stop_event.is_set():
                 expected = _resolve_item_voice(item, self._author_voices, getattr(self, "_voice", TTS_VOICE))
                 if item.rendered_voice and expected and item.rendered_voice != expected:
@@ -6137,8 +6147,10 @@ class VoicePlayerApp:
         if item.deleted or not self._source_allows(item): return
         if not item.audio_ready:
             self.current_idx = idx
+            self.user_paused = False
             self._prefetch_around(idx)             # просили эту, а её ещё нет — рендерим без очереди
             self._render_list()
+            self._schedule_wave_anim()
             return
         self.current_idx = idx
         if not getattr(item, "_counted_play", False):
