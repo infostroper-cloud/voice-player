@@ -124,7 +124,7 @@ def _synthesize_inproc(text: str, rate: str, mp3_path: Path, voice: Optional[str
 
     async def _run():
         last_err = None
-        for branches, conn_to, recv_to in ((1, 5, 10), (2, 7, 14)):
+        for branches, conn_to, recv_to in ((1, 4, 8), (2, 6, 12)):
             if branches == 1:
                 try:
                     data, sents, words = await _fetch_once(conn_to, recv_to)
@@ -151,7 +151,7 @@ def _synthesize_inproc(text: str, rate: str, mp3_path: Path, voice: Optional[str
         raise last_err or RuntimeError("NoAudioReceived")
 
     loop = _get_tts_loop()
-    return loop.run_until_complete(asyncio.wait_for(_run(), timeout=min(TTS_TIMEOUT_S, 35)))
+    return loop.run_until_complete(asyncio.wait_for(_run(), timeout=min(TTS_TIMEOUT_S, 24)))
 
 
 # Скрипт для дочернего python-процесса: пишет mp3 и JSON-тайминги. Изолирует сеть
@@ -365,6 +365,8 @@ def _synthesize_with_retries(
         if cancel_evt is not None and cancel_evt.is_set():
             raise RuntimeError("cancelled")
         log_line(f"render FAIL [{item_id}] {mp3_file.stem} attempt={attempt}/{max_retries+1}: {last_err}")
+        if "TimeoutError" in last_err:
+            break  # уже ждали таймаут в обеих ветках — не блокируем очередь повторными ожиданиями
         if attempt <= max_retries:
             delay = 0.4 * attempt
             if cancel_evt is not None:

@@ -33,8 +33,15 @@ _VOICE_FILES = {
     "dima": ("onnx/model_dima_quantized.onnx", "voices/dima.bin"),
 }
 
+_VOICE_FILES_GPU = {
+    "sveta": ("onnx/model_fp16.onnx", "voices/sveta.bin"),
+    "masha": ("onnx/model_fp16.onnx", "voices/masha.bin"),
+    "dima": ("onnx/model_dima_fp16.onnx", "voices/dima.bin"),
+}
+
 _lock = vp_piper._lock
 _g2p = None
+_g2p_cuda = None
 _sessions = {}
 _styles = {}
 _DEVICE_MODE = "auto"
@@ -42,7 +49,7 @@ _DEVICE_MODE = "auto"
 
 def set_device_mode(mode: str) -> None:
     """Переключить режим вычислений для Kokoro (auto / gpu / cpu)."""
-    global _DEVICE_MODE
+    global _DEVICE_MODE, _g2p, _g2p_cuda
     m = (mode or "auto").strip().lower()
     if m not in ("auto", "gpu", "cpu"):
         m = "auto"
@@ -50,6 +57,8 @@ def set_device_mode(mode: str) -> None:
         if m != _DEVICE_MODE:
             _DEVICE_MODE = m
             _sessions.clear()
+            _g2p = None
+            _g2p_cuda = None
 
 
 def is_local(voice: str) -> bool:
@@ -63,12 +72,13 @@ def is_available() -> bool:
     )
 
 
-def _ensure_assets(name: str) -> tuple:
+def _ensure_assets(name: str, use_gpu: bool = False) -> tuple:
     from huggingface_hub import hf_hub_download
 
     if name not in _VOICE_FILES:
         name = "sveta"
-    onnx_rel, style_rel = _VOICE_FILES[name]
+    table = _VOICE_FILES_GPU if use_gpu else _VOICE_FILES
+    onnx_rel, style_rel = table[name]
     KOKORO_DIR.mkdir(parents=True, exist_ok=True)
 
     for fname in ("ru_g2p.py", "tokenizer.json", "kokoro-config.json"):
@@ -90,7 +100,7 @@ def _ensure_assets(name: str) -> tuple:
 class _KokoroRuG2P:
     """RUAccent + ru_g2p + встроенный espeakbridge из piper (без misaki/phonemizer)."""
 
-    def __init__(self, base_dir: Path):
+    def __init__(self, base_dir: Path, use_cuda: bool = False):
         import importlib.util as ilu
         from ruaccent import RUAccent
 
@@ -100,7 +110,15 @@ class _KokoroRuG2P:
         self._mod = mod
 
         self._accent = RUAccent()
-        self._accent.load(omograph_model_size="turbo3.1", use_dictionary=True, tiny_mode=True)
+        loaded = False
+        if use_cuda:
+            try:
+                self._accent.load(omograph_model_size="turbo3.1", use_dictionary=True, tiny_mode=True, device="CUDA")
+                loaded = True
+            except Exception:
+                self._accent = RUAccent()
+        if not loaded:
+            self._accent.load(omograph_model_size="turbo3.1", use_dictionary=True, tiny_mode=True, device="CPU")
         mod._patch_token_type_ids(self._accent)
 
         tok_data = json.loads((base_dir / "tokenizer.json").read_text(encoding="utf-8"))
@@ -135,36 +153,58 @@ class _KokoroRuG2P:
 
 
 def _get_engine(voice: str):
-    global _g2p
+    global _g2p, _g2p_cuda
     import numpy as np
+    vp_piper.register_cuda_dlls()
     import onnxruntime as ort
+    ort.set_default_logger_severity(3)
 
     name = voice[len(VOICE_PREFIX):] if is_local(voice) else "sveta"
     if name not in _VOICE_FILES:
         name = "sveta"
-    onnx_path, style_path = _ensure_assets(name)
 
-    if _g2p is None:
-        _g2p = _KokoroRuG2P(KOKORO_DIR)
+    gpu_provs = []
+    if _DEVICE_MODE != "cpu":
+        avail = set(ort.get_available_providers())
+        gpu_provs = [p for p in ("CUDAExecutionProvider", "DmlExecutionProvider", "CoreMLExecutionProvider") if p in avail]
+    want_cuda = "CUDAExecutionProvider" in gpu_provs
+    want_gpu = bool(gpu_provs)
+
+    try:
+        onnx_path, style_path = _ensure_assets(name, use_gpu=want_gpu)
+    except Exception:
+        want_gpu = False
+        want_cuda = False
+        gpu_provs = []
+        onnx_path, style_path = _ensure_assets(name, use_gpu=False)
+
+    if _g2p is None or _g2p_cuda != want_cuda:
+        _g2p = _KokoroRuG2P(KOKORO_DIR, use_cuda=want_cuda)
+        _g2p_cuda = want_cuda
 
     onnx_key = str(onnx_path)
     if onnx_key not in _sessions:
-        _sessions.clear()  # держим в памяти одну ONNX-модель (~138 МБ)
+        _sessions.clear()  # держим в памяти одну ONNX-модель (~160 МБ FP16 / ~138 МБ INT8)
         opts = ort.SessionOptions()
+        opts.log_severity_level = 3
         opts.inter_op_num_threads = 1
         opts.intra_op_num_threads = min(4, max(2, (os.cpu_count() or 4) // 2))
-        provs = ["CPUExecutionProvider"]
-        if _DEVICE_MODE != "cpu":
-            avail = set(ort.get_available_providers())
-            gpu_provs = [p for p in ("CUDAExecutionProvider", "DmlExecutionProvider", "CoreMLExecutionProvider") if p in avail]
-            if gpu_provs:
-                provs = gpu_provs + ["CPUExecutionProvider"]
-        try:
-            _sessions[onnx_key] = ort.InferenceSession(onnx_key, sess_options=opts, providers=provs)
-        except Exception:
-            _sessions[onnx_key] = ort.InferenceSession(
+        provs = (gpu_provs + ["CPUExecutionProvider"]) if gpu_provs else ["CPUExecutionProvider"]
+        loaded_sess = None
+        if gpu_provs:
+            try:
+                s = ort.InferenceSession(onnx_key, sess_options=opts, providers=provs)
+                if any(p != "CPUExecutionProvider" for p in s.get_providers()):
+                    loaded_sess = s
+            except Exception:
+                loaded_sess = None
+        if loaded_sess is None:
+            cpu_onnx_path, style_path = _ensure_assets(name, use_gpu=False)
+            onnx_key = str(cpu_onnx_path)
+            loaded_sess = ort.InferenceSession(
                 onnx_key, sess_options=opts, providers=["CPUExecutionProvider"]
             )
+        _sessions[onnx_key] = loaded_sess
 
     if name not in _styles:
         _styles[name] = np.fromfile(str(style_path), dtype=np.float32).reshape(-1, 256)
@@ -188,6 +228,7 @@ def _master_audio(audio, np):
     """Мягкая студийная обработка: убрать DC-offset, смягчить резкие высокие, выровнять громкость."""
     if audio.size < 4:
         return audio
+    audio = np.nan_to_num(audio, nan=0.0, posinf=1.0, neginf=-1.0)
     audio = audio - float(np.mean(audio))
     # Лёгкое сглаживание резких espeak-сибилянтов (>7 кГц при 24 кГц)
     smoothed = audio.copy()

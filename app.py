@@ -876,7 +876,7 @@ class VoicePlayerApp:
         self._iid_by_item_id: dict[str, str] = {}
         self._dismissed_order: list[str] = []
         self._dismissed_hashes: set[str] = set()
-        self._spawn_render_workers(workers=1)   # 1 поток: без параллельных запросов к edge-tts,
+        self._spawn_render_workers(workers=2)   # 2 потока: один медленный запрос не блокирует срочные/локальные реплики
                                                 # иначе Microsoft троттлит одновременные соединения → таймауты
         self._trans_queue: queue.Queue = queue.Queue()
         threading.Thread(target=self._transcribe_worker_loop, daemon=True, name="whisper").start()
