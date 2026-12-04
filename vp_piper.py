@@ -4,10 +4,53 @@
 в русскую запись (`speakable`). Текст на экране при этом не меняется: в тайминги идёт исходный.
 """
 import importlib.util
+import os
 import re
+import site
+import sys
 import threading
 import urllib.request
 from pathlib import Path
+
+_CUDA_DLLS_READY = False
+_CUDA_DLL_HANDLES = []
+
+
+def register_cuda_dlls() -> None:
+    """Подключить DLL из pip-пакетов nvidia-*-cu12/cu13 на Windows до импорта onnxruntime/ctranslate2."""
+    global _CUDA_DLLS_READY
+    if _CUDA_DLLS_READY or os.name != "nt":
+        return
+    _CUDA_DLLS_READY = True
+    roots = [Path(sys.executable).resolve().parent / "Lib" / "site-packages"]
+    try:
+        roots.extend(Path(p) for p in site.getsitepackages())
+    except Exception:
+        pass
+    try:
+        us = site.getusersitepackages()
+        if us:
+            roots.append(Path(us))
+    except Exception:
+        pass
+    seen, bins = set(), []
+    for r in roots:
+        nv = r / "nvidia"
+        if not nv.is_dir():
+            continue
+        for b in nv.glob("*/bin"):
+            s = str(b.resolve())
+            if b.is_dir() and s not in seen:
+                seen.add(s)
+                bins.append(s)
+    if bins:
+        os.environ["PATH"] = os.pathsep.join(bins) + os.pathsep + os.environ.get("PATH", "")
+        if hasattr(os, "add_dll_directory"):
+            for b in bins:
+                try:
+                    _CUDA_DLL_HANDLES.append(os.add_dll_directory(b))
+                except OSError:
+                    pass
 
 VOICE_PREFIX = "piper:"
 VOICES_DIR = Path.home() / ".voice-player" / "voices"
@@ -236,7 +279,9 @@ def _voice_obj(voice: str):
         use_cuda = False
         if _DEVICE_MODE != "cpu":
             try:
+                register_cuda_dlls()
                 import onnxruntime as ort
+                ort.set_default_logger_severity(3)
                 use_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
             except Exception:
                 use_cuda = False

@@ -155,7 +155,8 @@ class _KokoroRuG2P:
 def _get_engine(voice: str):
     global _g2p, _g2p_cuda
     import numpy as np
-    vp_piper.register_cuda_dlls()
+    if hasattr(vp_piper, "register_cuda_dlls"):
+        vp_piper.register_cuda_dlls()
     import onnxruntime as ort
     ort.set_default_logger_severity(3)
 

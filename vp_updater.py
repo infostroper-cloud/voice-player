@@ -309,6 +309,15 @@ def _safe_extract(zip_path: Path, dest: Path) -> None:
         z.extractall(dest)
 
 
+def _has_ort_gpu() -> bool:
+    """Если у пользователя установлен onnxruntime-gpu, не затираем его CPU-пакетом onnxruntime."""
+    try:
+        sp = Path(console_python()).resolve().parent / "Lib" / "site-packages"
+        return any(sp.glob("onnxruntime_gpu-*.dist-info"))
+    except Exception:
+        return False
+
+
 def _install_requirements(new_dir: Path, current_dir: Path | None) -> None:
     new_req = (new_dir / "requirements.txt").read_bytes()
     if current_dir is not None:
@@ -317,9 +326,25 @@ def _install_requirements(new_dir: Path, current_dir: Path | None) -> None:
                 return
         except OSError:
             pass
-    r = subprocess.run([console_python(), "-m", "pip", "install", "--disable-pip-version-check",
-                        "-r", str(new_dir / "requirements.txt")],
-                       capture_output=True, text=True, timeout=PIP_TIMEOUT_S, creationflags=NO_WINDOW)
+    req_file = new_dir / "requirements.txt"
+    tmp_req = None
+    if _has_ort_gpu():
+        lines = [
+            ln for ln in req_file.read_text(encoding="utf-8").splitlines()
+            if not re.match(r"^\s*onnxruntime\b(?!-gpu)", ln, re.I)
+        ]
+        fd, tmp_name = tempfile.mkstemp(prefix="vp-req-", suffix=".txt")
+        os.close(fd)
+        tmp_req = Path(tmp_name)
+        tmp_req.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        req_file = tmp_req
+    try:
+        r = subprocess.run([console_python(), "-m", "pip", "install", "--disable-pip-version-check",
+                            "-r", str(req_file)],
+                           capture_output=True, text=True, timeout=PIP_TIMEOUT_S, creationflags=NO_WINDOW)
+    finally:
+        if tmp_req is not None:
+            tmp_req.unlink(missing_ok=True)
     if r.returncode != 0:
         raise RuntimeError("библиотеки не установились: " + (r.stderr.strip().splitlines() or ["?"])[-1][:200])
 

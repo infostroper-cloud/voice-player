@@ -2,8 +2,51 @@
 
 import ctypes
 import os
+import site
+import sys
 import threading
+from pathlib import Path
 from typing import Optional
+
+_CUDA_DLLS_READY = False
+_CUDA_DLL_HANDLES = []
+
+
+def _register_cuda_dlls() -> None:
+    """Подключить DLL из pip-пакетов nvidia-*-cu12/cu13 на Windows до загрузки ctranslate2/onnxruntime."""
+    global _CUDA_DLLS_READY
+    if _CUDA_DLLS_READY or os.name != "nt":
+        return
+    _CUDA_DLLS_READY = True
+    roots = [Path(sys.executable).resolve().parent / "Lib" / "site-packages"]
+    try:
+        roots.extend(Path(p) for p in site.getsitepackages())
+    except Exception:
+        pass
+    try:
+        us = site.getusersitepackages()
+        if us:
+            roots.append(Path(us))
+    except Exception:
+        pass
+    seen, bins = set(), []
+    for r in roots:
+        nv = r / "nvidia"
+        if not nv.is_dir():
+            continue
+        for b in nv.glob("*/bin"):
+            s = str(b.resolve())
+            if b.is_dir() and s not in seen:
+                seen.add(s)
+                bins.append(s)
+    if bins:
+        os.environ["PATH"] = os.pathsep.join(bins) + os.pathsep + os.environ.get("PATH", "")
+        if hasattr(os, "add_dll_directory"):
+            for b in bins:
+                try:
+                    _CUDA_DLL_HANDLES.append(os.add_dll_directory(b))
+                except OSError:
+                    pass
 
 _log_fn = None
 
@@ -62,15 +105,23 @@ def set_device_mode(mode: str) -> None:
 
 def gpu_status() -> dict:
     """Проверить доступность GPU для Whisper (CUDA) и ONNX Runtime (Kokoro/Piper)."""
+    _register_cuda_dlls()
     cuda_ok = False
     ort_gpu = False
     try:
         import ctranslate2
-        cuda_ok = ctranslate2.get_cuda_device_count() > 0
+        if ctranslate2.get_cuda_device_count() > 0:
+            cuda_ok = True
+            if os.name == "nt":
+                try:
+                    ctypes.WinDLL("cublas64_12.dll")
+                except OSError:
+                    cuda_ok = False
     except Exception:
         pass
     try:
         import onnxruntime as ort
+        ort.set_default_logger_severity(3)
         provs = set(ort.get_available_providers())
         ort_gpu = bool(provs & {"CUDAExecutionProvider", "DmlExecutionProvider", "CoreMLExecutionProvider"})
     except Exception:
@@ -83,18 +134,25 @@ def gpu_status() -> dict:
     }
 
 
-def _get_whisper(size: str):
+def _get_whisper(size: str, force_cpu: bool = False):
+    _register_cuda_dlls()
     if not _ensure_whisper():
         raise RuntimeError(f"faster-whisper не доступен: {_WHISPER_IMPORT_ERR}")
     with _whisper_holder["lock"]:
+        if force_cpu and _whisper_holder["device"] == "cuda":
+            _whisper_holder["model"] = None
         if _whisper_holder["model"] is None or _whisper_holder["size"] != size:
             model = None
             used_dev = "cpu"
-            if _DEVICE_MODE in ("auto", "gpu"):
+            if not force_cpu and _DEVICE_MODE in ("auto", "gpu"):
                 try:
                     import ctranslate2
+                    import numpy as _np
                     if ctranslate2.get_cuda_device_count() > 0:
-                        model = _WhisperModel(size, device="cuda", compute_type="float16")
+                        m = _WhisperModel(size, device="cuda", compute_type="float16")
+                        # Прогрев энкодера сразу проверяет наличие cublas64_12.dll / cudnn
+                        m.encode(_np.zeros((1, m.feature_extractor.feature_size, m.feature_extractor.nb_max_frames), dtype=_np.float32))
+                        model = m
                         used_dev = "cuda"
                 except Exception as e:
                     _log(f"Whisper GPU fallback -> CPU ({type(e).__name__}: {e})")
@@ -119,13 +177,22 @@ def transcribe_array(audio, model_size: str = WHISPER_MODEL_SIZE,
     arr = _np.asarray(audio, dtype=_np.float32)
     if arr.ndim > 1:
         arr = arr.mean(axis=1)
-    model = _get_whisper(model_size)
-    segments, _info = model.transcribe(arr, language=(None if translate else language),
-                                       task=("translate" if translate else "transcribe"),
-                                       beam_size=1, vad_filter=True,
-                                       word_timestamps=word_level)
+    for attempt in range(2):
+        model = _get_whisper(model_size, force_cpu=(attempt > 0))
+        try:
+            segments, _info = model.transcribe(arr, language=(None if translate else language),
+                                               task=("translate" if translate else "transcribe"),
+                                               beam_size=1, vad_filter=True,
+                                               word_timestamps=word_level)
+            seg_list = list(segments)
+            break
+        except RuntimeError as e:
+            if attempt == 0 and _whisper_holder.get("device") == "cuda":
+                _log(f"Whisper runtime CUDA fallback -> CPU ({e})")
+                continue
+            raise
     marks, text = [], ""
-    for seg in segments:
+    for seg in seg_list:
         if word_level and getattr(seg, "words", None):
             for wd in seg.words:
                 s = (wd.word or "").strip()
