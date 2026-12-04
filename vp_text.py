@@ -71,6 +71,7 @@ DEFAULT_PRONOUNCE: dict[str, str] = {
     "ElevenLabs": "Илевен-лабс", "CapCut": "Капкат", "OneDrive": "Уан-драйв",
     "FFmpeg": "эф-эф-эм-пег", "3D": "три-дэ", "2D": "два-дэ",
     "MP3": "эм-пи-три", "WAV": "вав", "SHA-256": "ша двести пятьдесят шесть",
+    "Chrome": "Хром", "Firefox": "Файрфокс", "Safari": "Сафари",
     "webhook": "вебхук", "endpoint": "эндпоинт", "payload": "пейлоад",
     "fallback": "фоллбэк", "timeout": "таймаут", "retry": "ретрай",
     "daemon": "демон", "cron": "крон", "worker": "воркер",

@@ -34,9 +34,9 @@ _VOICE_FILES = {
 }
 
 _VOICE_FILES_GPU = {
-    "sveta": ("onnx/model_fp16.onnx", "voices/sveta.bin"),
-    "masha": ("onnx/model_fp16.onnx", "voices/masha.bin"),
-    "dima": ("onnx/model_dima_fp16.onnx", "voices/dima.bin"),
+    "sveta": ("onnx/model.onnx", "voices/sveta.bin"),
+    "masha": ("onnx/model.onnx", "voices/masha.bin"),
+    "dima": ("onnx/model_dima.onnx", "voices/dima.bin"),
 }
 
 _lock = vp_piper._lock

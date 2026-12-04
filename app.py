@@ -5781,6 +5781,11 @@ class VoicePlayerApp:
             # дубль из приоритетной переочереди или уже готовая/удалённая — пропускаем
             if item.deleted or (item.audio_ready and not item.more_parts):
                 continue
+            with self._render_seq_lock:
+                if item.id in self._rendering_ids:
+                    continue
+                self._rendering_ids.add(item.id)
+                self._rendering_item_id = item.id
             # Озвучка всегда в нейтральном темпе; скорость регулирует плеер на лету.
             voice = _resolve_item_voice(item, self._author_voices, getattr(self, "_voice", TTS_VOICE))
             # объявление автора голосом (только доска; флаг кэшируем в обычный атрибут —
@@ -5789,8 +5794,6 @@ class VoicePlayerApp:
             if getattr(self, "_speak_author_on", False) and item.source == "board" and item.author:
                 lead = self._disp_author(item.author)
             streaming = hasattr(self.player, "append_file")  # старый MCI-плеер ждёт весь файл
-            self._rendering_ids.add(item.id)
-            self._rendering_item_id = item.id
             self._ui_after(self._schedule_wave_anim)
             def _should_yield(it, cur_prio=prio):
                 if self.stop_event.is_set() or it.deleted:
