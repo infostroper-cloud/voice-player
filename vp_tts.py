@@ -303,8 +303,15 @@ def _audio_duration(path: Path, fallback: float) -> float:
         return fallback
 
 
-def _find_local_fallback_voice(text: str = "") -> str:
-    """Найти реально установленную на диске модель Piper для офлайн-фолбэка."""
+def _find_local_fallback_voice(text: str = "", cloud_voice: str = "") -> str:
+    """Найти установленную на диске локальную модель (сначала Kokoro HD, затем Piper) для офлайн-фолбэка."""
+    if vp_kokoro.is_available() and (vp_kokoro.KOKORO_DIR / "onnx").is_dir():
+        has_kokoro = any((vp_kokoro.KOKORO_DIR / "onnx").glob("*.onnx"))
+        if has_kokoro:
+            vlow = (cloud_voice or "").lower()
+            is_fem = any(w in vlow for w in ("svetlana", "ava", "emma", "vivienne", "thalita",
+                                             "elvira", "xiaoxiao", "swara", "nanami", "katja", "denise"))
+            return vp_kokoro.VOICE_PREFIX + ("sveta" if is_fem else "dima")
     if not _PIPER_OK or not vp_piper.VOICES_DIR.is_dir():
         return ""
     if vp_piper.is_local(TTS_VOICE):
@@ -328,7 +335,7 @@ def _find_local_fallback_voice(text: str = "") -> str:
 
 
 def _has_local_fallback_voice(voice: str) -> bool:
-    return False
+    return bool(_find_local_fallback_voice("", voice))
 
 
 def _synthesize_with_retries(
@@ -374,6 +381,17 @@ def _synthesize_with_retries(
                     raise RuntimeError("cancelled")
             else:
                 time.sleep(delay)
+    # Авто-фолбэк: если облачный голос Microsoft (Dmitry/Andrew и др.) упал — озвучиваем локальным Kokoro HD / Piper
+    if not is_local and synth is _synthesize and (cancel_evt is None or not cancel_evt.is_set()):
+        fb_voice = _find_local_fallback_voice(text, voice)
+        if fb_voice:
+            try:
+                log_line(f"render FALLBACK [{item_id}] {voice} -> {fb_voice}")
+                sents, words = synth(text, rate, mp3_file, fb_voice)
+                if mp3_file.exists() and mp3_file.stat().st_size > 0:
+                    return sents, words
+            except Exception as fb_err:
+                log_line(f"render FALLBACK FAIL [{item_id}] {fb_voice}: {fb_err}")
     try:
         if mp3_file.exists() and mp3_file.stat().st_size == 0:
             mp3_file.unlink()
@@ -540,7 +558,7 @@ def render_audio_blocking(
                     item.audio_ready = False
     if item.audio_error:
         return
-    if len(spans) > 1:  # склеить в один файл: перемотка, сохранение, запуск заново
+    if len(spans) > 1 and item.parts_done:  # склеить в один файл: перемотка, сохранение, запуск заново
         try:
             headers = [Path(p).read_bytes()[:4] == b"RIFF" for p in item.parts_done]
             is_wav = all(headers)
