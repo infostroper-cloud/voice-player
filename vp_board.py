@@ -120,29 +120,72 @@ class _HookHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _dispatch_enqueue(self, data: dict, *, default_source: str, default_author: str, default_speak_now: bool):
+        text = str(data.get("text") or "").strip()
+        if not text:
+            self._json(204, {})
+            return
+        source = str(data.get("source") or default_source)
+        author = str(data.get("author") or default_author)
+        time_str = str(data.get("time") or time.strftime("%H:%M"))
+        date_str = str(data.get("date") or "")
+        prompt = str(data.get("prompt") or "")
+        title = str(data.get("title") or "")
+        speak_now = bool(data.get("speak_now", default_speak_now))
+        if hasattr(self.app, "api_enqueue"):
+            item = self.app.api_enqueue(
+                source=source,
+                author=author,
+                time_str=time_str,
+                date_str=date_str,
+                text=text,
+                prompt=prompt,
+                title=title,
+                speak_now=speak_now,
+            )
+        else:
+            item = self.app.enqueue(
+                source=source,
+                author=author,
+                time_str=time_str,
+                date_str=date_str,
+                text=text,
+                prompt=prompt,
+                title=title,
+            )
+            if speak_now and item is not None and hasattr(self.app, "_speak_now"):
+                self.app._speak_now(item, author)
+        self._json(200, {"id": item.id if item else None, "queued": item is not None, "speak_now": speak_now})
+
     def do_POST(self):
-        if self.path == "/api/enqueue":
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-                raw = self.rfile.read(length).decode("utf-8") if length else ""
-                data = json.loads(raw) if raw else {}
-            except Exception:
+        parsed = urllib.parse.urlsplit(self.path)
+        route = parsed.path
+        if route in ("/api/enqueue", "/api/say"):
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else ""
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            data = None
+            if raw:
+                if "text/plain" in ctype and not raw.lstrip().startswith("{"):
+                    data = {"text": raw}
+                else:
+                    try:
+                        parsed_json = json.loads(raw)
+                        if isinstance(parsed_json, dict):
+                            data = parsed_json
+                    except Exception:
+                        if route == "/api/say":
+                            data = {"text": raw}
+            elif route == "/api/enqueue":
+                data = {}
+            if data is None:
                 self._json(400, {"error": "bad json"})
                 return
-            text = str(data.get("text") or "").strip()
-            if not text:
-                self._json(204, {})
-                return
-            item = self.app.enqueue(
-                source=data.get("source") or "claude-code",
-                author=data.get("author") or f"Claude/{data.get('session') or 'sess'}",
-                time_str=data.get("time") or time.strftime("%H:%M"),
-                date_str=data.get("date") or "",
-                text=text,
-                prompt=str(data.get("prompt") or ""),
-                title=str(data.get("title") or ""),
-            )
-            self._json(200, {"id": item.id if item else None, "queued": item is not None})
+            if route == "/api/say":
+                self._dispatch_enqueue(data, default_source="skydive", default_author="Skydive", default_speak_now=True)
+            else:
+                def_author = f"Claude/{data.get('session') or 'sess'}"
+                self._dispatch_enqueue(data, default_source="claude-code", default_author=def_author, default_speak_now=False)
             return
         if self.path == "/api/transcribe":
             try:
@@ -184,6 +227,20 @@ class _HookHandler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not found"})
 
     def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api/say":
+            qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+            txt = (qs.get("text") or [""])[0]
+            author = (qs.get("author") or ["Skydive"])[0]
+            source = (qs.get("source") or ["skydive"])[0]
+            queue_only = (qs.get("queue") or ["0"])[0] in ("1", "true", "yes")
+            self._dispatch_enqueue(
+                {"text": txt, "author": author, "source": source, "speak_now": not queue_only},
+                default_source="skydive",
+                default_author="Skydive",
+                default_speak_now=(not queue_only),
+            )
+            return
         if self.path == "/api/ping":
             self._json(200, {"ok": True, "queue": len(self.app.queue_items)})
             return

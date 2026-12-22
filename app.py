@@ -264,22 +264,22 @@ MANUAL_AUTHORS = {
 }
 # каталог голосов для выбора в UI: подпись → id (★ HD Multilingual / остальные edge-tts / piper)
 VOICES = {
-    # ★ Локальные HD-голоса Kokoro (StyleTTS2 ONNX — уровень Speechify, без серверов Microsoft)
+    # Локальные голоса; качество пользователь оценивает через пробу.
     **(vp_kokoro.VOICE_LABELS if _KOKORO_OK else {}),
-    # ★ Флагманские HD-голоса (уровень Speechify / Copilot Multilingual — чёткая дикция RU + EN)
-    "★ Brian HD — Мультиязычный (муж, чёткий)":        "en-US-BrianMultilingualNeural",
-    "★ Andrew HD — Мультиязычный (муж, выразительный)": "en-US-AndrewMultilingualNeural",
-    "★ Ava HD — Мультиязычный (жен, живой)":            "en-US-AvaMultilingualNeural",
-    "★ Emma HD — Мультиязычный (жен, мягкий)":          "en-US-EmmaMultilingualNeural",
-    "★ Remy HD — Мультиязычный (муж, бархатный)":       "fr-FR-RemyMultilingualNeural",
-    "★ Vivienne HD — Мультиязычный (жен, тёплый)":      "fr-FR-VivienneMultilingualNeural",
-    "★ William HD — Мультиязычный (муж, дикторский)":   "en-AU-WilliamMultilingualNeural",
-    "★ Giuseppe HD — Мультиязычный (муж, энергичный)":  "it-IT-GiuseppeMultilingualNeural",
-    "★ Thalita HD — Мультиязычный (жен, мелодичный)":   "pt-BR-ThalitaMultilingualNeural",
-    "★ Hyunsu HD — Мультиязычный (муж, спокойный)":     "ko-KR-HyunsuMultilingualNeural",
+    # Multilingual Neural — облачные голоса, без обещания качества «HD».
+    "Brian — облачный, мужской, RU/EN":        "en-US-BrianMultilingualNeural",
+    "Andrew — облачный, мужской, RU/EN":       "en-US-AndrewMultilingualNeural",
+    "Ava — облачный, женский, RU/EN":          "en-US-AvaMultilingualNeural",
+    "Emma — облачный, женский, RU/EN":         "en-US-EmmaMultilingualNeural",
+    "Remy — облачный, мужской, RU/EN":         "fr-FR-RemyMultilingualNeural",
+    "Vivienne — облачный, женский, RU/EN":     "fr-FR-VivienneMultilingualNeural",
+    "William — облачный, мужской, RU/EN":      "en-AU-WilliamMultilingualNeural",
+    "Giuseppe — облачный, мужской, RU/EN":     "it-IT-GiuseppeMultilingualNeural",
+    "Thalita — облачный, женский, RU/EN":      "pt-BR-ThalitaMultilingualNeural",
+    "Hyunsu — облачный, мужской, RU/EN":       "ko-KR-HyunsuMultilingualNeural",
     # Нативные голоса Edge TTS
-    "Русский — Дмитрий":                 "ru-RU-DmitryNeural",
-    "Русский — Светлана":                "ru-RU-SvetlanaNeural",
+    "Дмитрий — облачный, русский":        "ru-RU-DmitryNeural",
+    "Светлана — облачный, русский":       "ru-RU-SvetlanaNeural",
     "Español — Alvaro (España)":         "es-ES-AlvaroNeural",
     "Español — Elvira (España)":         "es-ES-ElviraNeural",
     "中文 — 晓晓 Xiaoxiao":               "zh-CN-XiaoxiaoNeural",
@@ -318,12 +318,12 @@ TTS_RETRIES   = 3
 TTS_FIRST_PART_CHARS = 220   # первая часть (~8–12 с звука): быстрый старт + запас времени для рендера 2-й части
 TTS_SECOND_PART_CHARS = 380  # вторая часть: плавный разгон буфера без паузы после 1-й части
 TTS_PART_CHARS = 1000        # остальные части: крупнее куски → вдвое меньше сетевых запросов
-TTS_PARALLEL_PARTS = 4       # 4 потока: ускоряет многочастный рендер вдвое
+TTS_PARALLEL_PARTS = 2       # начало и продолжение; не перегружаем облако восемью запросами
 TTS_RETRY_DELAY_S = 0.8
 TTS_AUTO_RETRY     = 3      # авто-повтор упавших по таймауту реплик (самолечение при сбое сети)
 TTS_AUTO_RETRY_BASE_S = 20 # задержка авто-повтора нарастает: 20с, 40с, 60с (предохранитель от шторма)
 POLL_BOARD_INTERVAL_S = 2.5
-AI_SOURCES = {"antigravity", "claude-code", "codex", "cursor", "gemini", "ollama", "deepseek", "kimi", "perplexity", "cline", "aider"}   # реплики нейросетей (а не команды)
+AI_SOURCES = {"antigravity", "claude-code", "codex", "cursor", "gemini", "ollama", "deepseek", "kimi", "perplexity", "cline", "aider", "skydive"}   # реплики нейросетей (а не команды)
 PREFS_FILE  = Path.home() / ".voice-player-prefs.json"
 SAVED_FILE  = Path.home() / ".voice-player-saved.json"   # закреплённые + избранные (легаси-формат)
 SESSION_FILE = (Path.home() / ".voice-player-session.json").resolve()  # вся очередь — восстанавливается при старте
@@ -452,6 +452,7 @@ class Item:
     date_str:  str = ""
     rendered_rate: str = ""        # темп edge-tts, с которым реально отрендерен mp3
     rendered_voice: str = ""       # голос готовых частей: досказывать реплику им же (mp3 склеиваются)
+    render_revision: int = 0       # старый кэш мог содержать подменённый голос / повреждённый FP16
     custom_voice: str = ""         # голос конкретной ручной реплики (поверх голоса по умолчанию)
     shown_cache: tuple = field(default=("", ""), compare=False, repr=False)   # (исходник, текст для показа)
     audio_path: Optional[Path] = None
@@ -550,6 +551,8 @@ def _wrap_bar(frame, pad: int = 6):
 # ============================ СИНТЕЗ РЕЧИ (vp_tts) ============================
 
 import vp_tts
+import vp_voice_health
+VOICE_HEALTH_FILE = Path.home() / ".voice-player" / "voice-health.json"
 from vp_tts import (
     _tts_tls,
     _get_tts_loop,
@@ -647,6 +650,7 @@ vp_auth.set_logger(log_line)
 # ============================ ДОСКА, HTTP И TELEGRAM (vp_board) ============================
 
 import vp_board
+import vp_say
 from vp_board import (
     post_to_board,
     post_to_telegram,
@@ -811,12 +815,10 @@ class VoicePlayerApp:
         self.var_model.trace_add("write", lambda *_: setattr(self, "_model_size", self.var_model.get()))
         self.var_translate.trace_add("write", lambda *_: setattr(self, "_translate_en", bool(self.var_translate.get())))
         self._voice        = self.prefs.get("voice", TTS_VOICE)
-        if _PIPER_OK and not self.prefs.get("voice_local_v1"):   # один раз: локальный голос вместо сетевого
-            self.prefs["voice_local_v1"] = True
-            self._voice = TTS_VOICE
-        if self._voice not in set(VOICES.values()):   # сохранён удалённый голос → дефолт (без ошибки рендера)
-            self._voice = TTS_VOICE
-        _vlabel = next((k for k, v in VOICES.items() if v == self._voice), list(VOICES)[0])
+        # Старый/недоступный ID сохраняем: отсутствие в каталоге не разрешает подмену.
+        self._voice_health = vp_voice_health.load(VOICE_HEALTH_FILE)
+        self._voice_check_stop = None
+        _vlabel = vp_voice_health.label_for(VOICES, self._voice)
         self.var_voice     = tk.StringVar(value=_vlabel)
         self._muted        = set(self.prefs.get("muted", []))   # авторы, которых не озвучиваем
         self.var_mode      = tk.StringVar(value=self.prefs.get("mode", "Очередь"))
@@ -837,7 +839,7 @@ class VoicePlayerApp:
         self._recording_sys = False
         self._author_voices = {
             a: v for a, v in dict(self.prefs.get("author_voices", {})).items()
-            if v in set(VOICES.values()) and a not in MANUAL_AUTHORS
+            if isinstance(v, str) and v and a not in MANUAL_AUTHORS
         }   # поток/автор → id голоса (отсев удалённых и ручных псевдо-авторов)
         self._author_names = dict(self.prefs.get("author_names", {}))      # автор → отображаемое имя (псевдоним)
         self.var_tg_chat = tk.StringVar(value=self.prefs.get("tg_chat_id", ""))
@@ -1039,6 +1041,7 @@ class VoicePlayerApp:
                     "time_str": it.time_str, "date_str": it.date_str,
                     "text": it.text, "raw_text": it.raw_text, "rendered_rate": it.rendered_rate,
                     "rendered_voice": it.rendered_voice, "custom_voice": getattr(it, "custom_voice", ""),
+                    "render_revision": it.render_revision,
                     "prompt": getattr(it, "prompt", ""), "title": getattr(it, "title", ""),
                     "played": it.played, "pinned": it.pinned, "favorite": it.favorite,
                     "marks": it.marks, "word_marks": it.word_marks,
@@ -1090,6 +1093,7 @@ class VoicePlayerApp:
                           prompt=r.get("prompt") or "", title=r.get("title") or "")
                 it.rendered_rate = r.get("rendered_rate") or ""
                 it.rendered_voice = r.get("rendered_voice") or ""
+                it.render_revision = int(r.get("render_revision") or 0)
                 it.custom_voice = r.get("custom_voice") or ""
                 it.played = bool(r.get("played")); it.pinned = bool(r.get("pinned"))
                 it.favorite = bool(r.get("favorite")); it.marks = r.get("marks") or []
@@ -1786,6 +1790,8 @@ class VoicePlayerApp:
         else:
             self._list_menu = tk.Menu(self.root, tearoff=0, bg=cm["panel"], fg=cm["ink"],
                                       activebackground=cm["signal"], activeforeground=pri_fg, bd=0)
+        self._list_menu.add_command(label="🔊 Быстрая озвучка (Skydive)…   Ctrl+Alt+Q",
+                                    command=self._open_quick_say)
         self._list_menu.add_command(label=vp_i18n.t("menu_pull_ai"),
                                     command=lambda: self._pull_recent_ai(limit_per_source=8))
         self._list_menu.add_command(label=vp_i18n.t("menu_listen_all"), command=self._listen_all)
@@ -2221,14 +2227,25 @@ class VoicePlayerApp:
             b.pack(side="left", padx=(0, 3))
             self._rate_preset_btns[val] = b
 
-        vcb = ttk.Combobox(rctrl, textvariable=self.var_voice, state="readonly",
-                           values=list(VOICES.keys()), width=18)
-        vcb.pack(side="left", padx=(8, 4))
+        # Голосу нужна собственная строка: в ряду со скоростью оставалось
+        # только 18 символов, и тот же размер обрезал выпадающий список.
+        voice_row = ttk.Frame(transport_bar)
+        voice_row.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(7, 0))
+        voice_row.columnconfigure(1, weight=1)
+        ttk.Label(voice_row, text="Голос", style="Dim.TLabel").grid(row=0, column=0, padx=(0, 10))
+        vcb = self.cmb_voice = ttk.Combobox(voice_row, textvariable=self.var_voice, state="readonly",
+                           values=vp_voice_health.choices(VOICES, self._voice_health, self._voice), width=48, height=14)
+        vcb.grid(row=0, column=1, sticky="ew")
         vcb.bind("<<ComboboxSelected>>", self._on_voice_change)
-        self._tt(vcb, "Голос озвучки («На компьютере» — локальный Piper, работает без интернета)")
-        self.btn_preview_voice = ttk.Button(rctrl, text="▶", width=2, style="Toggle.TButton", command=self._preview_voice)
-        self.btn_preview_voice.pack(side="left", padx=(0, 6))
+        self._tt(vcb, "Выбор голоса: облачные требуют интернета, голоса на компьютере работают локально. Alt+↓ — открыть список.")
+        self.btn_preview_voice = ttk.Button(voice_row, text="▶ Проба", style="Toggle.TButton", command=self._preview_voice)
+        self.btn_preview_voice.grid(row=0, column=2, padx=(8, 0))
         self._tt(self.btn_preview_voice, vp_i18n.t("listen_selected_voice"))
+        ttk.Button(voice_row, text="Голоса…", command=self._show_voice_health).grid(row=0, column=3, padx=(8, 0))
+        self.var_voice_health = tk.StringVar()
+        ttk.Label(voice_row, textvariable=self.var_voice_health, style="Dim.TLabel").grid(
+            row=1, column=1, columnspan=3, sticky="w", pady=(3, 0))
+        self._refresh_voice_choices()
 
         self.var_adv_open = tk.BooleanVar(value=bool(self.prefs.get("adv_open", False)))
         self.btn_adv = ttk.Button(rctrl, text="⋯", width=3, style="Toggle.TButton",
@@ -2240,7 +2257,7 @@ class VoicePlayerApp:
 
         # Раскрываемый ряд «⋯» в нижней панели (A-B повтор, закладки, фразы, громкость, точная скорость, режим)
         abrow = self.abrow = ttk.Frame(transport_bar)
-        abrow.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(8, 2))
+        abrow.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(8, 2))
         self.btn_a = ttk.Button(abrow, text="A", width=3, command=self._set_ab_a, style="Toggle.TButton")
         self.btn_a.pack(side="left"); self._tt(self.btn_a, "Начало A-B повтора")
         self.btn_b = ttk.Button(abrow, text="B", width=3, command=self._set_ab_b, style="Toggle.TButton")
@@ -2893,7 +2910,7 @@ class VoicePlayerApp:
             log_line(f"voice preload {voice}: {e}")
 
     def _on_voice_change(self, _e=None):
-        self._voice = VOICES.get(self.var_voice.get(), TTS_VOICE)
+        self._voice = VOICES.get(self.var_voice.get(), self._voice)
         if vp_piper.is_local(self._voice) or vp_kokoro.is_local(self._voice):
             threading.Thread(target=self._preload_voice, args=(self._voice,), daemon=True, name="voice-preload").start()
         cur_item = self.queue_items[self.current_idx] if 0 <= self.current_idx < len(self.queue_items) else None
@@ -2910,7 +2927,137 @@ class VoicePlayerApp:
         if requeued:
             self._request_render()
         self._save_prefs()
+        self._refresh_voice_choices()
         self._set_status(f"голос по умолчанию: {self.var_voice.get()}", ok=True)
+
+    def _refresh_voice_choices(self):
+        self.cmb_voice.configure(values=vp_voice_health.choices(VOICES, self._voice_health, self._voice))
+        status = vp_voice_health.status_text(self._voice_health.get(self._voice))
+        self.var_voice_health.set(f"{status}. Другие голоса и проверка — «Голоса…»")
+
+    def _show_voice_health(self):
+        existing = getattr(self, "_voice_health_window", None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            return
+        if self._voice_check_stop is not None:
+            self._set_status("Предыдущая проверка завершается. Откройте голоса через несколько секунд.", ok=False)
+            return
+        win = self._voice_health_window = tk.Toplevel(self.root)
+        win.title("Голоса — проверка доступности")
+        win.geometry("900x480")
+        win.minsize(620, 360)
+        win.transient(self.root)
+        ttk.Label(win, text="В основном списке — прошедшие проверку голоса и ваш текущий выбор.\n"
+                  "Проверка читает короткую тестовую фразу, не меняя очередь. Доступность облака может измениться.",
+                  wraplength=580, justify="left").pack(fill="x", padx=14, pady=12)
+        body = ttk.Frame(win)
+        tree = ttk.Treeview(body, columns=("voice", "status", "time"), show="headings", selectmode="browse", height=5)
+        for key, label, width in (("voice", "Голос", 370), ("status", "Проверка", 310), ("time", "Время", 80)):
+            tree.heading(key, text=label)
+            tree.column(key, width=width, minwidth=70, stretch=key != "time")
+        scroll = ttk.Scrollbar(body, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        tree.pack(side="left", fill="both", expand=True)
+        catalog = dict(VOICES)
+        if self._voice not in catalog.values():
+            catalog[vp_voice_health.label_for(catalog, self._voice)] = self._voice
+        labels = {voice: label for label, voice in catalog.items()}
+        progress = tk.StringVar(value="Проверка голоса не означает оценку произношения на слух.")
+        progress_label = ttk.Label(win, textvariable=progress, wraplength=580)
+        controls = ttk.Frame(win)
+        # Сначала резервируем низ под действия: на высоком DPI дерево иначе
+        # забирает весь доступный размер и pack прячет нижние кнопки.
+        controls.pack(side="bottom", fill="x", padx=14, pady=(0, 12))
+        progress_label.pack(side="bottom", fill="x", padx=14, pady=8)
+        body.pack(fill="both", expand=True, padx=14)
+        stop = threading.Event()
+        running = [False]
+
+        def refresh():
+            if not win.winfo_exists():
+                return
+            for voice, label in labels.items():
+                record = self._voice_health.get(voice)
+                seconds = f"{record['seconds']:.1f} с" if record and 'seconds' in record else "—"
+                values = (label, vp_voice_health.status_text(record), seconds)
+                if tree.exists(voice):
+                    tree.item(voice, values=values)
+                else:
+                    tree.insert("", "end", iid=voice, values=values)
+            chosen = tree.selection()
+            use.configure(state="normal" if chosen and vp_voice_health.recent_ok(self._voice_health.get(chosen[0])) else "disabled")
+
+        def received(voice, record):
+            # Keep results even when the window was closed while a request finished.
+            self._voice_health[voice] = record
+            try:
+                vp_voice_health.save(VOICE_HEALTH_FILE, self._voice_health)
+            except OSError as exc:
+                log_line(f"voice health save: {exc}")
+            self._refresh_voice_choices()
+            refresh()
+
+        def finished():
+            running[0] = False
+            self._voice_check_stop = None
+            if win.winfo_exists():
+                progress.set("Проверка остановлена." if stop.is_set() else "Проверка завершена. Выберите проверенный голос и нажмите «Использовать».")
+                one.configure(state="normal"); all_btn.configure(state="normal")
+                refresh()
+
+        def start(voices):
+            if running[0] or not voices:
+                return
+            running[0] = True
+            stop.clear()
+            self._voice_check_stop = stop
+            one.configure(state="disabled"); all_btn.configure(state="disabled")
+            def worker():
+                import tempfile
+                try:
+                    with tempfile.TemporaryDirectory(prefix="voice-player-probe-") as tmp:
+                        for index, voice in enumerate(voices):
+                            if stop.is_set() or self.stop_event.is_set():
+                                break
+                            def show(v=voice, n=index):
+                                if win.winfo_exists():
+                                    progress.set(f"Проверяем {n+1}/{len(voices)}: {labels[v]}")
+                            self._ui_after(show)
+                            record = vp_voice_health.probe(voice, Path(tmp) / str(index))
+                            self._ui_after(lambda v=voice, r=record: received(v, r))
+                            if index + 1 < len(voices) and stop.wait(2):
+                                break
+                finally:
+                    self._ui_after(finished)
+            threading.Thread(target=worker, daemon=True, name="voice-check").start()
+
+        def apply():
+            selected = tree.selection()
+            if selected and vp_voice_health.recent_ok(self._voice_health.get(selected[0])):
+                self.var_voice.set(labels[selected[0]])
+                self._on_voice_change()
+
+        def close():
+            stop.set()
+            win.destroy()
+        one = ttk.Button(controls, text="Проверить выбранный", command=lambda: start(list(tree.selection())))
+        one.pack(side="left", padx=(0, 6))
+        all_btn = ttk.Button(controls, text="Проверить все", command=lambda: start(list(labels)))
+        all_btn.pack(side="left", padx=(0, 6))
+        ttk.Button(controls, text="Остановить", command=stop.set).pack(side="left", padx=(0, 6))
+        use = ttk.Button(controls, text="Использовать", command=apply, state="disabled")
+        use.pack(side="left", padx=(0, 6))
+        ttk.Button(controls, text="Закрыть", command=close).pack(side="left")
+        _wrap_bar(controls)
+        tree.bind("<<TreeviewSelect>>", lambda _e: refresh())
+        win.bind("<Escape>", lambda _e: close())
+        win.protocol("WM_DELETE_WINDOW", close)
+        refresh()
+        tree.selection_set(self._voice)
+        tree.see(self._voice)
+        tree.focus_set()
 
     def _preview_voice(self):
         item = self.enqueue(source="manual", author="Проба голоса", time_str=time.strftime("%H:%M"),
@@ -3222,7 +3369,7 @@ class VoicePlayerApp:
         author = item.author
         is_manual = _is_manual_item(item)
         cur_vid = item.custom_voice if is_manual else self._author_voices.get(author, "")
-        cur = next((k for k, v in VOICES.items() if v == cur_vid), "")
+        cur = vp_voice_health.label_for(VOICES, cur_vid) if cur_vid else ""
         c = self.colors
         win = tk.Toplevel(self.root, bg=c["bg"])
         win.title("Голос для реплики" if is_manual else "Голос для потока / автора")
@@ -3233,14 +3380,15 @@ class VoicePlayerApp:
         )
         ttk.Label(win, text=lbl_txt, style="TLabel", wraplength=390).pack(anchor="w", padx=14, pady=(14, 6))
         var = tk.StringVar(value=cur or "(по умолчанию)")
-        cb = ttk.Combobox(win, textvariable=var, state="readonly", values=["(по умолчанию)"] + list(VOICES.keys()))
+        cb = ttk.Combobox(win, textvariable=var, state="readonly", values=["(по умолчанию)"] +
+                         vp_voice_health.choices(VOICES, self._voice_health, cur_vid))
         cb.pack(fill="x", padx=14)
         if not cur:
             var.set("(по умолчанию)")
 
         def save():
             v = var.get()
-            chosen_vid = "" if v in ("(по умолчанию)", "(как у всех)") else VOICES.get(v, TTS_VOICE)
+            chosen_vid = "" if v in ("(по умолчанию)", "(как у всех)") else VOICES.get(v, cur_vid)
             if is_manual:
                 item.custom_voice = chosen_vid
                 self._author_voices.pop(author, None)
@@ -5779,9 +5927,9 @@ class VoicePlayerApp:
             try: prio, seq, item = self.render_queue.get(timeout=0.5)
             except queue.Empty: continue
             # дубль из приоритетной переочереди или уже готовая/удалённая — пропускаем
-            if item.deleted or (item.audio_ready and not item.more_parts):
-                continue
             with self._render_seq_lock:
+                if item.deleted or (item.audio_ready and not item.more_parts):
+                    continue
                 if item.id in self._rendering_ids:
                     continue
                 self._rendering_ids.add(item.id)
@@ -5812,10 +5960,18 @@ class VoicePlayerApp:
                                       should_yield=_should_yield,
                                       brief=(self._brief_mode_on and item.source in AI_SOURCES),
                                       auto_voice_lang=self._auto_voice_lang_on)
+            except Exception as exc:
+                # Не теряем рабочий поток навсегда из-за неожиданной ошибки
+                # синтеза/склейки: следующие реплики должны продолжать рендер.
+                item.audio_error = f"{type(exc).__name__}: {exc}"[:300]
+                if not item.parts_done:
+                    item.audio_ready = False
+                log_line(f"render worker [{item.id}]: {item.audio_error}")
             finally:
-                self._rendering_ids.discard(item.id)
-                if self._rendering_item_id == item.id:
-                    self._rendering_item_id = next(iter(self._rendering_ids), None)
+                with self._render_seq_lock:
+                    self._rendering_ids.discard(item.id)
+                    if self._rendering_item_id == item.id:
+                        self._rendering_item_id = next(iter(self._rendering_ids), None)
             if item.more_parts and not item.audio_error and not item.deleted and not self.stop_event.is_set():
                 expected = _resolve_item_voice(item, self._author_voices, getattr(self, "_voice", TTS_VOICE))
                 if item.rendered_voice and expected and item.rendered_voice != expected:
@@ -5883,21 +6039,36 @@ class VoicePlayerApp:
         return self._author_names.get(author) or author
 
     def _on_render_done(self, item: "Item"):
-        """Спокойный статус про сеть: одну строку при потере связи, одну при возврате —
-        вместо пугающего «ошибка рендера» на каждую реплику. Главный поток."""
+        """Показывать фактический сбой выбранного голоса без обещания отменённых повторов."""
         try:
-            if item.audio_ready:
+            if item.audio_ready and not item.audio_error:
                 if self._net_offline:
                     self._net_offline = False
                     self._set_status("связь вернулась — озвучиваю накопившееся", ok=True)
                 return
             err = (item.audio_error or "").lower()
+            if any(k in err for k in ("noaudioreceived", "no audio was received",
+                                      "connectionclosedbeforeaudio", "incompleteaudio")):
+                voice = item.rendered_voice or _resolve_item_voice(item, self._author_voices, self._voice)
+                if hasattr(self, "_voice_health"):
+                    self._voice_health[voice] = {"status": "failed", "checked_at": time.time(),
+                                                 "message": vp_voice_health.failure_message(item.audio_error)}
+                    try:
+                        vp_voice_health.save(VOICE_HEALTH_FILE, self._voice_health)
+                    except OSError as exc:
+                        log_line(f"voice health save: {exc}")
+                    self._refresh_voice_choices()
+                label = next((name for name, vid in VOICES.items() if vid == voice), voice)
+                reason = "соединение оборвалось" if "connectionclosedbeforeaudio" in err else (
+                    "звук получен не полностью" if "incompleteaudio" in err else "сервер не вернул звук")
+                self._set_status(f"{label}: {reason}. Голос сохранён; повторите вручную или выберите другой.", ok=False)
+                return
             network = any(k in err for k in ("timeout", "connect", "getaddrinfo", "temporar",
                                              "ssl", "reset", "disconnected", "пустой файл", "name or service",
                                              "noaudioreceived", "no audio was received"))
             if network and not self._net_offline:
                 self._net_offline = True
-                self._set_status("нет связи с озвучкой — реплики ждут, озвучу как вернётся сеть", ok=False)
+                self._set_status("ошибка соединения с озвучкой — выберите реплику и повторите попытку", ok=False)
         except Exception:
             pass
 
@@ -5975,6 +6146,7 @@ class VoicePlayerApp:
         item.audio_error = None; item.audio_ready = False; item.audio_path = None
         item.parts_done = []; item.parts_fed = 0; item.more_parts = False
         item.rendered_voice = ""
+        item.render_revision = 0
         item.render_attempts = 0                      # ручной повтор → свежий бюджет авто-повторов
         try:
             full_p = AUDIO_DIR / f"{item.id}.mp3"
@@ -5993,6 +6165,9 @@ class VoicePlayerApp:
         if item.deleted or not item.audio_error:
             return False
         err = (item.audio_error or "").lower()
+        if any(k in err for k in ("noaudioreceived", "no audio was received",
+                                  "connectionclosedbeforeaudio", "incompleteaudio")):
+            return False  # выбранный голос недоступен: показать ошибку, повтор вручную
         transient = any(k in err for k in ("timeout", "connect", "ssl", "temporar",
                                            "reset", "got disconnected", "пустой файл",
                                            "noaudioreceived", "no audio was received"))
@@ -6148,6 +6323,36 @@ class VoicePlayerApp:
         if idx < 0 or idx >= len(self.queue_items): return
         item = self.queue_items[idx]
         if item.deleted or not self._source_allows(item): return
+        if item.audio_ready and not item.is_file and not item.more_parts:
+            # Кэш может исчезнуть после очистки Temp. Не считать это поломкой
+            # аудиоустройства и не перескакивать на другую реплику.
+            candidates = [AUDIO_DIR / f"{item.id}.mp3", item.audio_path]
+            if item.render_revision < vp_tts.RENDER_REVISION:
+                # Прежний код записывал имя облачного голоса даже при подмене
+                # локальным. Пересоздаём только запрошенную старую запись;
+                # исходный кэш не удаляем здесь и очередь целиком не сбрасываем.
+                candidates = []
+            available = None
+            for candidate in candidates:
+                try:
+                    if candidate and Path(candidate).is_file() and Path(candidate).stat().st_size:
+                        available = Path(candidate)
+                        break
+                except OSError:
+                    pass
+            if available is not None:
+                item.audio_path = available
+            else:
+                item.audio_ready = False
+                item.audio_path = None
+                item.audio_error = None
+                item.parts_done = []
+                item.parts_fed = 0
+                item.marks = []
+                item.word_marks = []
+                item.rendered_voice = ""
+                item.render_attempts = 0
+                item.played = False
         if not item.audio_ready:
             self.current_idx = idx
             self.user_paused = False
@@ -8108,6 +8313,182 @@ class VoicePlayerApp:
         if not item.audio_ready:
             self._set_status(f"{what}: готовлю озвучку, начнётся через несколько секунд", ok=True)
 
+    def api_enqueue(self, *, source: str, author: str, time_str: str, text: str,
+                    date_str: str = "", prompt: str = "", title: str = "", speak_now: bool = False) -> Optional[Item]:
+        """Потокобезопасно добавить реплику из HTTP / CLI / inbox и (при speak_now=True) озвучить сразу."""
+        holder: list[Optional[Item]] = [None]
+        done_evt = threading.Event()
+
+        def _do():
+            try:
+                it = self.enqueue(
+                    source=source,
+                    author=author,
+                    time_str=time_str or time.strftime("%H:%M"),
+                    date_str=date_str,
+                    text=text,
+                    prompt=prompt,
+                    title=title,
+                    dedup=(not speak_now),
+                )
+                holder[0] = it
+                if it is not None:
+                    if speak_now:
+                        self._speak_now(it, author.lower())
+                    else:
+                        self._render_list()
+                    self._save_session()
+            finally:
+                done_evt.set()
+
+        if threading.current_thread() is threading.main_thread():
+            _do()
+        else:
+            self._ui_after(_do)
+            done_evt.wait(1.5)
+        return holder[0]
+
+    def _speak_clipboard_now(self, author: str = "Skydive"):
+        """Мгновенно озвучить текущий буфер обмена без выделения текста на экране (Ctrl+Alt+B)."""
+        txt = (self._clipboard_rich() or vp_say.read_clipboard_text() or "").strip()
+        if not txt:
+            self._set_status("буфер обмена пуст — нечего озвучивать", ok=False)
+            return
+        self.api_enqueue(
+            source="skydive",
+            author=author,
+            time_str=time.strftime("%H:%M"),
+            text=txt,
+            speak_now=True,
+        )
+
+    def _open_quick_say(self):
+        """Компактное плавающее окно поверх всех окон для быстрой озвучки (Skydive / Ctrl+Alt+Q)."""
+        prev_hwnd = None
+        if IS_WIN:
+            try:
+                fg = ctypes.windll.user32.GetForegroundWindow()
+                own = {self._top_hwnd(self.root), self.root.winfo_id()}
+                if fg and fg not in own:
+                    prev_hwnd = fg
+            except Exception:
+                prev_hwnd = None
+
+        existing = getattr(self, "_quick_say_win", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify()
+                    existing.lift()
+                    existing.focus_force()
+                    if hasattr(existing, "_entry"):
+                        existing._entry.focus_set()
+                    return
+            except Exception:
+                pass
+
+        c = self.colors
+        win = tk.Toplevel(self.root)
+        self._quick_say_win = win
+        win.title("Быстрая озвучка — Skydive")
+        win.configure(bg=c["panel"])
+        win.attributes("-topmost", True)
+        win.resizable(True, False)
+        sw = win.winfo_screenwidth()
+        sh = win.winfo_screenheight()
+        ww, wh = 480, 142
+        win.geometry(f"{ww}x{wh}+{max(20, (sw - ww) // 2)}+{max(40, sh // 5)}")
+
+        hdr = tk.Frame(win, bg=c["panel"])
+        hdr.pack(fill="x", padx=12, pady=(10, 4))
+        tk.Label(hdr, text="🔊 Skydive — быстрая озвучка", bg=c["panel"], fg=c["ink"],
+                 font=("Segoe UI Semibold", 10)).pack(side="left")
+        tk.Label(hdr, text="Enter — сказать · Shift+Enter — строка · Esc — закрыть",
+                 bg=c["panel"], fg=c["dim"], font=("Segoe UI", 8)).pack(side="right")
+
+        txt_box = tk.Text(win, height=3, wrap="word", bg=c["bg"], fg=c["ink"],
+                          insertbackground=c["ink"], relief="flat", bd=0,
+                          highlightthickness=1, highlightbackground=c["line"],
+                          highlightcolor=c["signal"], font=("Segoe UI", 10), padx=8, pady=6)
+        txt_box.pack(fill="both", expand=True, padx=12, pady=(0, 6))
+        win._entry = txt_box
+
+        def _close_and_restore():
+            self._quick_say_win = None
+            try:
+                win.destroy()
+            except Exception:
+                pass
+            if IS_WIN and prev_hwnd:
+                try:
+                    ctypes.windll.user32.SetForegroundWindow(prev_hwnd)
+                except Exception:
+                    pass
+
+        def _submit(speak_now: bool = True, from_clip: bool = False):
+            raw = (self._clipboard_rich() or vp_say.read_clipboard_text()) if from_clip else txt_box.get("1.0", "end-1c")
+            clean = (raw or "").strip()
+            _close_and_restore()
+            if clean:
+                self.api_enqueue(
+                    source="skydive",
+                    author="Skydive",
+                    time_str=time.strftime("%H:%M"),
+                    text=clean,
+                    speak_now=speak_now,
+                )
+
+        def _on_return(event):
+            if event.state & 0x0001:  # Shift+Enter -> перенос строки
+                return None
+            _submit(speak_now=not bool(event.state & 0x0004))  # Ctrl+Enter -> в очередь
+            return "break"
+
+        txt_box.bind("<Return>", _on_return)
+        txt_box.bind("<KeyPress>", self._input_ctrl, add="+")
+        win.bind("<Escape>", lambda _e: _close_and_restore())
+        win.protocol("WM_DELETE_WINDOW", _close_and_restore)
+
+        bar = tk.Frame(win, bg=c["panel"])
+        bar.pack(fill="x", padx=12, pady=(0, 8))
+        ttk.Button(bar, text="▶ Озвучить (Enter)", style="Primary.TButton",
+                   command=lambda: _submit(True, False)).pack(side="left")
+        ttk.Button(bar, text="📋 Из буфера", style="Toggle.TButton",
+                   command=lambda: _submit(True, True)).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="➕ В очередь", style="Toggle.TButton",
+                   command=lambda: _submit(False, False)).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="Отмена", style="Toggle.TButton",
+                   command=_close_and_restore).pack(side="right")
+
+        win.lift()
+        if IS_WIN:
+            try:
+                ctypes.windll.user32.SetForegroundWindow(self._top_hwnd(win))
+            except Exception:
+                pass
+        win.focus_force()
+        txt_box.focus_set()
+
+    def _poll_say_inbox(self):
+        """Раз в ~0.8 с проверять локальный дропбокс ~/.voice-player/say.txt."""
+        now = time.monotonic()
+        if now - getattr(self, "_last_inbox_poll", 0.0) < 0.8:
+            return
+        self._last_inbox_poll = now
+        try:
+            records = vp_say.consume_inbox()
+        except Exception:
+            records = []
+        for rec in records:
+            self.api_enqueue(
+                source=rec.get("source") or "skydive",
+                author=rec.get("author") or "Skydive",
+                time_str=rec.get("time") or time.strftime("%H:%M"),
+                text=rec.get("text") or "",
+                title=rec.get("title") or "",
+                speak_now=bool(rec.get("speak_now", True)),
+            )
+
     def _paste_into_input(self):
         clip = self._clipboard_rich()
         if clip:
@@ -8240,7 +8621,7 @@ class VoicePlayerApp:
             from ctypes import wintypes
             user32 = ctypes.windll.user32
             MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x0001, 0x0002, 0x0004, 0x0008, 0x4000
-            VK_S, VK_P, VK_D = 0x53, 0x50, 0x44
+            VK_S, VK_P, VK_D, VK_Q, VK_B = 0x53, 0x50, 0x44, 0x51, 0x42
 
             # Регистрируем глобальные комбинации (основные + альтернативные):
             # 1. Ctrl+Shift+S (основная надёжная — озвучить выделение)
@@ -8261,6 +8642,8 @@ class VoicePlayerApp:
                 (7, MOD_WIN | MOD_ALT | MOD_NOREPEAT,       VK_D, "Win+Alt+D (голосовая диктовка)"),
                 (8, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,   VK_P, "Ctrl+Alt+P (показать/скрыть)"),
                 (9, MOD_WIN | MOD_ALT | MOD_NOREPEAT,       VK_P, "Win+Alt+P (показать/скрыть)"),
+                (10, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,  VK_Q, "Ctrl+Alt+Q (быстрая озвучка Skydive)"),
+                (11, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,  VK_B, "Ctrl+Alt+B (озвучить буфер обмена)"),
             ]
             registered_any_speak = False
             for hid, mod, vk, desc in hotkeys:
@@ -8297,6 +8680,10 @@ class VoicePlayerApp:
                         self.root.after(0, self._toggle_dictate)
                     elif hid in (3, 8, 9):  # Показать / скрыть окно (Ctrl+Shift+P / Ctrl+Alt+P / Win+Alt+P)
                         self.root.after(0, self._toggle_window)
+                    elif hid == 10:         # Быстрая озвучка Skydive (Ctrl+Alt+Q)
+                        self.root.after(0, self._open_quick_say)
+                    elif hid == 11:         # Мгновенная озвучка буфера обмена (Ctrl+Alt+B)
+                        self.root.after(0, self._speak_clipboard_now)
         except Exception as e:
             log_line(f"hotkey loop error: {e}")
 
@@ -8583,6 +8970,7 @@ class VoicePlayerApp:
                     try: self.player.seek(a)
                     except Exception: pass
             self._poll_clipboard()
+            self._poll_say_inbox()
             if self.player.is_playing():
                 self._stats_seconds = float(getattr(self, "_stats_seconds", 0.0)) + 0.3
             self._update_seekbar()
@@ -8940,6 +9328,8 @@ def main():
         seed = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else ""
         print(generate_supporter_key(seed))
         sys.exit(0)
+    if len(sys.argv) > 1 and sys.argv[1] == "--say":
+        sys.exit(vp_say.main(sys.argv[2:]))
     if len(sys.argv) > 2 and sys.argv[1] == "--feed":   # собранный .exe/.app работает и как хук нейросетей
         try:
             import vp_feed
