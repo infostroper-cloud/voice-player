@@ -489,6 +489,9 @@ import vp_updater
 best = vp_updater.best_installed()
 if best:
     target = best
+if str(target) in sys.path:
+    sys.path.remove(str(target))
+sys.path.insert(0, str(target))
 vp_updater._note_start(target)
 os.chdir(str(target))
 app_file = str(target / "app.py")

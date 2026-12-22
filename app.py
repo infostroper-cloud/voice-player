@@ -22,6 +22,11 @@ import re
 import sqlite3
 import subprocess
 import sys
+_OWN_DIR = os.path.dirname(os.path.abspath(__file__))
+if _OWN_DIR and (not sys.path or sys.path[0] != _OWN_DIR):
+    if _OWN_DIR in sys.path:
+        sys.path.remove(_OWN_DIR)
+    sys.path.insert(0, _OWN_DIR)
 import tempfile
 import threading
 import time
@@ -8394,10 +8399,34 @@ class VoicePlayerApp:
         win.configure(bg=c["panel"])
         win.attributes("-topmost", True)
         win.resizable(True, False)
-        sw = win.winfo_screenwidth()
-        sh = win.winfo_screenheight()
         ww, wh = 480, 142
-        win.geometry(f"{ww}x{wh}+{max(20, (sw - ww) // 2)}+{max(40, sh // 5)}")
+        wx = max(20, (win.winfo_screenwidth() - ww) // 2)
+        wy = max(40, win.winfo_screenheight() // 5)
+        if IS_WIN:
+            try:
+                from ctypes import wintypes
+
+                class _MI(ctypes.Structure):
+                    _fields_ = [
+                        ("cbSize", wintypes.DWORD),
+                        ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD),
+                    ]
+
+                px, py = self.root.winfo_pointerxy()
+                pt = wintypes.POINT(int(px), int(py))
+                hmon = ctypes.windll.user32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+                mi = _MI()
+                mi.cbSize = ctypes.sizeof(_MI)
+                if hmon and ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                    mw = mi.rcWork.right - mi.rcWork.left
+                    mh = mi.rcWork.bottom - mi.rcWork.top
+                    wx = mi.rcWork.left + max(16, (mw - ww) // 2)
+                    wy = mi.rcWork.top + max(32, mh // 5)
+            except Exception:
+                pass
+        win.geometry(f"{ww}x{wh}{wx:+d}{wy:+d}")
 
         hdr = tk.Frame(win, bg=c["panel"])
         hdr.pack(fill="x", padx=12, pady=(10, 4))
