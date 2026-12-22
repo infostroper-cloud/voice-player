@@ -1821,6 +1821,11 @@ class VoicePlayerApp:
         self._list_menu.add_separator()
         self._list_menu.add_command(label=vp_i18n.t("menu_support"),
                                     command=self._open_support_dialog)
+        self._list_menu.add_separator()
+        self._list_menu.add_command(label="↻ Перезапустить плеер",
+                                    command=self._restart_self)
+        self._list_menu.add_command(label="⏻ Выход",
+                                    command=self._tray_quit)
 
     def _build_context_menu(self):
         """Создать или обновить контекстное меню строк очереди с переводом."""
@@ -2099,7 +2104,7 @@ class VoicePlayerApp:
             self._apply_window_titlebar_theme(self.root, c)
             self._restyle_update_banner()
             self._restyle_sponsor_card(c)
-            for child_attr in ("_ai_win", "_support_win"):
+            for child_attr in ("_ai_win", "_support_win", "_quick_say_win"):
                 cw = getattr(self, child_attr, None)
                 if cw is not None and cw.winfo_exists():
                     self._apply_window_titlebar_theme(cw, c)
@@ -8001,6 +8006,16 @@ class VoicePlayerApp:
         """Полный выход из программы через контекстное меню трея (правый клик -> Выход)."""
         self.exit_app()
 
+    def _restart_self(self):
+        """Штатный перезапуск плеера в текущей интерактивной сессии пользователя."""
+        try:
+            self._autosave_session()
+        except Exception:
+            pass
+        hidden = self.root.state() != "normal"
+        vp_updater.restart(APP_DIR, ["--background"] if hidden else [])
+        self.exit_app()
+
     def _notify(self, title, msg):
         if self._dnd_active():        # «не беспокоить»/тихие часы — без всплывающих уведомлений
             return
@@ -8383,23 +8398,34 @@ class VoicePlayerApp:
         if existing is not None:
             try:
                 if existing.winfo_exists():
-                    existing.deiconify()
-                    existing.lift()
-                    existing.focus_force()
-                    if hasattr(existing, "_entry"):
+                    if getattr(existing, "_ready", False) and hasattr(existing, "_entry"):
+                        existing.deiconify()
+                        existing.lift()
+                        existing.focus_force()
                         existing._entry.focus_set()
-                    return
+                        return
+                    existing.destroy()
             except Exception:
                 pass
+            self._quick_say_win = None
 
-        c = self.colors
+        c = getattr(self, "colors", None) or self._palette("Тёмная")
+        panel = c.get("panel", "#131615")
+        panel2 = c.get("panel2", "#1c211f")
+        ink = c.get("ink", "#e8ecea")
+        mute = c.get("mute", "#7c8782")
+        hairline = c.get("hairline", "#232927")
+        signal = c.get("signal", "#7ee2b8")
+
         win = tk.Toplevel(self.root)
         self._quick_say_win = win
+        win._ready = False
         win.title("Быстрая озвучка — Skydive")
-        win.configure(bg=c["panel"])
+        win.configure(bg=panel)
         win.attributes("-topmost", True)
-        win.resizable(True, False)
-        ww, wh = 480, 142
+        win.resizable(True, True)
+        win.minsize(420, 170)
+        ww, wh = 520, 190
         wx = max(20, (win.winfo_screenwidth() - ww) // 2)
         wy = max(40, win.winfo_screenheight() // 5)
         if IS_WIN:
@@ -8427,20 +8453,10 @@ class VoicePlayerApp:
             except Exception:
                 pass
         win.geometry(f"{ww}x{wh}{wx:+d}{wy:+d}")
-
-        hdr = tk.Frame(win, bg=c["panel"])
-        hdr.pack(fill="x", padx=12, pady=(10, 4))
-        tk.Label(hdr, text="🔊 Skydive — быстрая озвучка", bg=c["panel"], fg=c["ink"],
-                 font=("Segoe UI Semibold", 10)).pack(side="left")
-        tk.Label(hdr, text="Enter — сказать · Shift+Enter — строка · Esc — закрыть",
-                 bg=c["panel"], fg=c["dim"], font=("Segoe UI", 8)).pack(side="right")
-
-        txt_box = tk.Text(win, height=3, wrap="word", bg=c["bg"], fg=c["ink"],
-                          insertbackground=c["ink"], relief="flat", bd=0,
-                          highlightthickness=1, highlightbackground=c["line"],
-                          highlightcolor=c["signal"], font=("Segoe UI", 10), padx=8, pady=6)
-        txt_box.pack(fill="both", expand=True, padx=12, pady=(0, 6))
-        win._entry = txt_box
+        try:
+            self._apply_window_titlebar_theme(win, c)
+        except Exception:
+            pass
 
         def _close_and_restore():
             self._quick_say_win = None
@@ -8453,6 +8469,23 @@ class VoicePlayerApp:
                     ctypes.windll.user32.SetForegroundWindow(prev_hwnd)
                 except Exception:
                     pass
+
+        hdr = tk.Frame(win, bg=panel)
+        hdr.pack(side="top", fill="x", padx=12, pady=(10, 4))
+        tk.Label(hdr, text="🔊 Skydive — быстрая озвучка", bg=panel, fg=ink,
+                 font=("Segoe UI Semibold", 10)).pack(side="left")
+        tk.Label(hdr, text="Enter — сказать · Shift+Enter — строка · Esc — закрыть",
+                 bg=panel, fg=mute, font=("Segoe UI", 8)).pack(side="right")
+
+        bar = tk.Frame(win, bg=panel)
+        bar.pack(side="bottom", fill="x", padx=12, pady=(2, 10))
+
+        txt_box = tk.Text(win, height=3, wrap="word", bg=panel2, fg=ink,
+                          insertbackground=ink, relief="flat", bd=0,
+                          highlightthickness=1, highlightbackground=hairline,
+                          highlightcolor=signal, font=("Segoe UI", 10), padx=8, pady=6)
+        txt_box.pack(side="top", fill="both", expand=True, padx=12, pady=(0, 6))
+        win._entry = txt_box
 
         def _submit(speak_now: bool = True, from_clip: bool = False):
             raw = (self._clipboard_rich() or vp_say.read_clipboard_text()) if from_clip else txt_box.get("1.0", "end-1c")
@@ -8474,12 +8507,11 @@ class VoicePlayerApp:
             return "break"
 
         txt_box.bind("<Return>", _on_return)
-        txt_box.bind("<KeyPress>", self._input_ctrl, add="+")
+        if hasattr(self, "_input_ctrl"):
+            txt_box.bind("<KeyPress>", self._input_ctrl, add="+")
         win.bind("<Escape>", lambda _e: _close_and_restore())
         win.protocol("WM_DELETE_WINDOW", _close_and_restore)
 
-        bar = tk.Frame(win, bg=c["panel"])
-        bar.pack(fill="x", padx=12, pady=(0, 8))
         ttk.Button(bar, text="▶ Озвучить (Enter)", style="Primary.TButton",
                    command=lambda: _submit(True, False)).pack(side="left")
         ttk.Button(bar, text="📋 Из буфера", style="Toggle.TButton",
@@ -8489,6 +8521,7 @@ class VoicePlayerApp:
         ttk.Button(bar, text="Отмена", style="Toggle.TButton",
                    command=_close_and_restore).pack(side="right")
 
+        win._ready = True
         win.lift()
         if IS_WIN:
             try:

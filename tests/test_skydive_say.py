@@ -105,6 +105,59 @@ class TestSkydiveSay(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(self.fake_app.calls[-1]["text"], "Проверка CLI Skydive")
 
+    def test_open_quick_say_builds_entry_and_buttons_in_both_themes(self):
+        import tkinter as tk
+        from tkinter import ttk
+        import app as vp_app
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            enqueued = []
+            for theme_name in ("Тёмная", "Светлая"):
+                stub = SimpleNamespace(
+                    root=root,
+                    prefs={"accent": "#7ee2b8"},
+                    _quick_say_win=None,
+                    _top_hwnd=lambda w: w.winfo_id(),
+                    _apply_window_titlebar_theme=lambda *a: None,
+                    _clipboard_rich=lambda: "Из буфера обмена",
+                    api_enqueue=lambda **kw: enqueued.append(kw),
+                )
+                stub.colors = vp_app.VoicePlayerApp._palette(stub, theme_name)
+                vp_app.VoicePlayerApp._open_quick_say(stub)
+                root.update_idletasks()
+
+                win = stub._quick_say_win
+                self.assertIsNotNone(win)
+                self.assertTrue(win.winfo_exists())
+                self.assertTrue(getattr(win, "_ready", False))
+                self.assertTrue(hasattr(win, "_entry"))
+                self.assertTrue(win._entry.winfo_exists())
+                self.assertEqual(win._entry.winfo_manager(), "pack")
+
+                buttons = [
+                    child
+                    for frame in win.winfo_children()
+                    if isinstance(frame, tk.Frame)
+                    for child in frame.winfo_children()
+                    if isinstance(child, ttk.Button)
+                ]
+                self.assertEqual(len(buttons), 4)
+
+                # Проверяем отправку текста по кнопке «Озвучить»
+                win._entry.insert("1.0", f"Тест окна {theme_name}")
+                buttons[0].invoke()
+                self.assertIsNone(stub._quick_say_win)
+                self.assertEqual(enqueued[-1]["text"], f"Тест окна {theme_name}")
+                self.assertEqual(enqueued[-1]["source"], "skydive")
+                self.assertTrue(enqueued[-1]["speak_now"])
+        finally:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+
 
 if __name__ == "__main__":
     unittest.main()
