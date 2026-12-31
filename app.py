@@ -785,6 +785,8 @@ class VoicePlayerApp:
         self.var_autoplay = tk.BooleanVar(value=self.prefs.get("autoplay", True))
         self.var_brief_mode = tk.BooleanVar(value=bool(self.prefs.get("brief_mode", False)))
         self._brief_mode_on = self.var_brief_mode.get()
+        self.var_summarize_code = tk.BooleanVar(value=bool(self.prefs.get("summarize_code", True)))
+        self._summarize_code_on = self.var_summarize_code.get()
         self.var_auto_voice_lang = tk.BooleanVar(value=bool(self.prefs.get("auto_voice_lang", False)))
         self._auto_voice_lang_on = self.var_auto_voice_lang.get()
         # «не беспокоить» + тихие часы: новые реплики копятся и рендерятся, но не озвучиваются сами
@@ -916,8 +918,6 @@ class VoicePlayerApp:
         mode_vals = self._get_mode_values()
         self.var_mode.set(mode_vals[mode_idx])
         threading.Thread(target=self._update_loop, daemon=True, name="update").start()
-        if vp_piper.is_local(self._voice) or vp_kokoro.is_local(self._voice):  # голос в памяти заранее — первая реплика не ждёт загрузки
-            threading.Thread(target=self._preload_voice, args=(self._voice,), daemon=True, name="voice-preload").start()
 
         # Плеер: StreamPlayer (мгновенная скорость, тон сохраняется) если есть библиотеки,
         # иначе откат на MciPlayer (скорость только при пересоздании файла).
@@ -977,6 +977,7 @@ class VoicePlayerApp:
         threading.Thread(target=self._watcher_poll_loop, daemon=True, name="ai-watchers").start()
         self.root.after(200, self._tick)
         self.root.after(300, self._restore_sashes)   # вернуть размеры секций
+        self.root.after(450, self._start_engine_warmup)  # прогрев ONNX/CUDA после отрисовки окна — первая фраза стартует мгновенно
         self.root.after(1500, self._maybe_prompt_signin)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -1206,6 +1207,7 @@ class VoicePlayerApp:
                 "source":   self.var_source.get(),
                 "autoplay": self.var_autoplay.get(),
                 "brief_mode": self.var_brief_mode.get(),
+                "summarize_code": self.var_summarize_code.get(),
                 "auto_voice_lang": self.var_auto_voice_lang.get(),
                 "dnd": self.var_dnd.get(),
                 "quiet_hours": self.var_quiet.get(),
@@ -1816,6 +1818,9 @@ class VoicePlayerApp:
         self._sleep_menu.add_command(label=vp_i18n.t("menu_sleep_off"), command=lambda: self._set_sleep_timer(0))
         self._list_menu.add_cascade(label=vp_i18n.t("menu_sleep_timer"), menu=self._sleep_menu)
         self._sleep_menu_index = self._list_menu.index("end")
+        self._list_menu.add_checkbutton(label="💻 Называть блоки кода («Блок кода, N строк»)",
+                                        variable=self.var_summarize_code,
+                                        command=self._on_summarize_code_toggle)
         self._list_menu.add_checkbutton(label=vp_i18n.t("menu_dnd"), variable=self.var_dnd,
                                         command=self._on_dnd_toggle)
         self._list_menu.add_separator()
@@ -2912,12 +2917,37 @@ class VoicePlayerApp:
 
     def _preload_voice(self, voice: str):
         try:
+            t0 = time.monotonic()
             if vp_kokoro.is_local(voice):
                 vp_kokoro.preload(voice)
-            else:
+            elif vp_piper.is_local(voice):
                 vp_piper.preload(voice)
+            else:
+                return
+            log_line(f"voice warmup OK ({voice}) in {time.monotonic() - t0:.2f}s")
         except Exception as e:
             log_line(f"voice preload {voice}: {e}")
+
+    def _start_engine_warmup(self):
+        """Фоновый прогрев выбранного (или установленного на диске) локального движка после старта UI."""
+        target = self._voice
+        if not (vp_kokoro.is_local(target) or vp_piper.is_local(target)):
+            # Даже если выбран облачный голос, прогреем уже скачанный локальный движок без скачивания из сети
+            for cand in ("kokoro:masha", "kokoro:sveta", "kokoro:dima"):
+                if hasattr(vp_kokoro, "is_model_cached") and vp_kokoro.is_model_cached(cand):
+                    target = cand
+                    break
+            else:
+                for cand in ("piper:ru_RU-dmitri-medium", "piper:ru_RU-denis-medium"):
+                    if hasattr(vp_piper, "is_model_cached") and vp_piper.is_model_cached(cand):
+                        target = cand
+                        break
+                else:
+                    return
+        elif vp_kokoro.is_local(target) and hasattr(vp_kokoro, "is_model_cached") and not vp_kokoro.is_model_cached(target):
+            # Если модель ещё не скачана, не блокируем старт фоновым скачиванием до первой реплики
+            return
+        threading.Thread(target=self._preload_voice, args=(target,), daemon=True, name="tts-warmup").start()
 
     def _on_voice_change(self, _e=None):
         self._voice = VOICES.get(self.var_voice.get(), self._voice)
@@ -3932,6 +3962,16 @@ class VoicePlayerApp:
         self._save_prefs()
         self._update_dnd_badge()
         self._set_status("не беспокоить: вкл" if self.var_dnd.get() else "не беспокоить: выкл", ok=True)
+
+    def _on_summarize_code_toggle(self):
+        self._summarize_code_on = bool(self.var_summarize_code.get())
+        self._save_prefs()
+        self._panel_key = None
+        self._update_text_panel()
+        self._set_status(
+            "блоки кода: краткая голосовая сводка" if self._summarize_code_on else "блоки кода: пропускать молча",
+            ok=True,
+        )
 
     def _toggle_dnd_quick(self):
         """Клик по бейджу «тишина»: снять ручное «не беспокоить» (тихие часы — только в Настройках)."""
@@ -5711,7 +5751,8 @@ class VoicePlayerApp:
     def enqueue(self, *, source: str, author: str, time_str: str, text: str,
                 date_str: str = "", prompt: str = "", title: str = "", dedup: bool = True) -> Optional[Item]:
         include_reasoning = bool(getattr(self, "var_ai_intermediate_reasoning", None) and self.var_ai_intermediate_reasoning.get())
-        clean = _clean_for_tts(text, include_reasoning=include_reasoning)
+        sum_code = bool(getattr(self, "_summarize_code_on", True))
+        clean = _clean_for_tts(text, include_reasoning=include_reasoning, summarize_code=sum_code)
         if not clean: return None
         # дедуп: проверяем совпадение с последними живыми элементами очереди (защита от дубля хук + watcher)
         if dedup:
@@ -6853,14 +6894,15 @@ class VoicePlayerApp:
             return
         self._panel_key = key
         if item:
+            sum_code = bool(getattr(self, "_summarize_code_on", True))
             # привести к новому формату (таблицы → читаемые строки) — чинит и старые реплики;
-            # для уже-чистых новых функция идемпотентна и ничего не меняет
+            # не меняем текст уже озвученных реплик, чтобы не сбить их тайминги item.marks
             try:
-                fixed = _clean_for_tts(item.raw_text, include_reasoning=inc_reas)
-                if fixed and fixed != item.text:
-                    item.text = fixed
-                    if not item.audio_ready and not item.parts_done:
-                        item.marks = []; item.word_marks = []   # тайминги устарели — подсветка off до перерендера
+                if not item.audio_ready and not item.parts_done:
+                    fixed = _clean_for_tts(item.raw_text, include_reasoning=inc_reas, summarize_code=sum_code)
+                    if fixed and fixed != item.text:
+                        item.text = fixed
+                        item.marks = []; item.word_marks = []
             except Exception:
                 pass
         for w in getattr(self, "_panel_widgets", []):
@@ -6871,9 +6913,12 @@ class VoicePlayerApp:
         self.text_widget.insert("1.0", txt)
         self._panel_segs = []
         if item:
+            has_code_summary = "Блок кода" in (item.text or "")
             try:
                 segs = vp_layout.document_segments(
-                    item.text, item.raw_text, lambda s: _clean_for_tts(s, include_reasoning=inc_reas)
+                    item.text,
+                    item.raw_text,
+                    lambda s, _sc=has_code_summary: _clean_for_tts(s, include_reasoning=inc_reas, summarize_code=_sc),
                 )
             except Exception as e:
                 log_line(f"panel layout error: {e}")

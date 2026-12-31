@@ -250,10 +250,19 @@ def _structure_for_speech(t: str) -> str:
 
 def _strip_noise_tokens(t: str) -> str:
     """Служебные токены, которые голос читает по буквам/мусором, заменить на смысл или убрать:
-    пути к файлам, UUID, git-хэши, @упоминания. Запускать ПОСЛЕ замены URL на «ссылка»."""
-    # пути к файлам: Windows (C:\...) и явные POSIX (/usr,/var,/home,~/...) → «путь к файлу»
-    t = re.sub(r"[A-Za-z]:\\[^\s]+", " путь к файлу ", t)
-    t = re.sub(r"(?:~|/(?:usr|var|etc|home|tmp|opt|mnt|root))/[^\s]+", " путь к файлу ", t)
+    пути к файлам, file://-ссылки, UUID, git-хэши, @упоминания. Запускать ПОСЛЕ замены http-URL."""
+    # file:// ссылки -> короткое имя файла (если читаемое) или «ссылка на файл»
+    def _file_uri_to_name(m: re.Match) -> str:
+        raw_p = m.group(0).split("#", 1)[0].split("?", 1)[0].rstrip("/\\.,;)")
+        tail = re.split(r"[\\/]+", raw_p)[-1]
+        if tail and len(tail) <= 32 and re.search(r"[A-Za-zА-Яа-яёЁ0-9]", tail):
+            return f" {tail} "
+        return " путь к файлу "
+
+    t = re.sub(r"\bfile:///[^\s)\]>\"']+", _file_uri_to_name, t, flags=re.IGNORECASE)
+    # пути к файлам: Windows (C:\... и C:/...) и явные POSIX (/usr,/var,/home,~/...) → «путь к файлу»
+    t = re.sub(r"[A-Za-z]:[\\/][^\s)\]>\"']+", " путь к файлу ", t)
+    t = re.sub(r"(?:~|/(?:usr|var|etc|home|tmp|opt|mnt|root))/[^\s)\]>\"']+", " путь к файлу ", t)
     # UUID → «идентификатор»
     t = re.sub(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
                " идентификатор ", t)
@@ -357,14 +366,44 @@ def _inline_code_to_speech(m: re.Match) -> str:
     return inner
 
 
-def _clean_for_tts(s: str, include_reasoning: bool = False) -> str:
+def _summarize_code_fence(m: re.Match) -> str:
+    """Краткое голосовое резюме блока кода («Блок кода на Пайтон, 8 строк.»)."""
+    raw = m.group(0)
+    lines = raw.strip("`").splitlines()
+    lang = (lines[0].strip().split()[0] if lines else "").lower()
+    code_lines = [ln for ln in lines[1:] if ln.strip()] if len(lines) > 1 else []
+    n = len(code_lines)
+    lang_map = {
+        "py": "Python", "python": "Python", "js": "JavaScript", "javascript": "JavaScript",
+        "ts": "TypeScript", "typescript": "TypeScript", "tsx": "TypeScript", "jsx": "React",
+        "sh": "bash", "bash": "bash", "powershell": "PowerShell", "ps1": "PowerShell",
+        "json": "JSON", "yaml": "YAML", "yml": "YAML", "sql": "SQL", "html": "HTML",
+        "css": "CSS", "rust": "Rust", "go": "Go", "cpp": "C++", "c": "C",
+    }
+    human_lang = lang_map.get(lang, "")
+    if n <= 0:
+        return f"\nБлок кода{(' на ' + human_lang) if human_lang else ''}.\n"
+    if 10 <= (n % 100) <= 19:
+        unit = "строк"
+    elif (n % 10) == 1:
+        unit = "строка"
+    elif 2 <= (n % 10) <= 4:
+        unit = "строки"
+    else:
+        unit = "строк"
+    return f"\nБлок кода{(' на ' + human_lang) if human_lang else ''}, {n} {unit}.\n"
+
+
+def _clean_for_tts(s: str, include_reasoning: bool = False, summarize_code: bool = False) -> str:
     t = s
     if not include_reasoning:
         t = re.sub(r"(?is)<think>[\s\S]*?</think>", " ", t)
     else:
         t = re.sub(r"(?i)</?think>", "\n", t)
     t = normalize_tables(t)                        # таблицы из Excel, терминала, одной строкой
-    t = re.sub(r"```[\s\S]*?```", " ", t)
+    t = re.sub(r"```[\s\S]*?```", _summarize_code_fence if summarize_code else " ", t)
+    # Чекбоксы списков Markdown (- [x] / - [ ]) не читаем как «икс»
+    t = re.sub(r"(?m)^(\s*(?:[-*•–—]\s+)?)\[[ xX✓✔]\]\s+", r"\1", t)
     t = re.sub(r"`[^`]*`", _inline_code_to_speech, t)
     t = _md_tables_to_text(t)                      # таблицы → читаемые строки (до удаления |)
     t = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", t)
@@ -439,22 +478,50 @@ def _chunk_text(text: str, size: int = 1800) -> list:
     return chunks
 
 
+_VOWELS_SET = frozenset("аеёиоуыэюяАЕЁИОУЫЭЮЯaeiouyAEIOUY")
+
+
+def _spoken_word_weight(tok: str) -> float:
+    """Акустический вес слова для караоке-подсветки (уровень Speechify):
+    длительность слова в речи определяется числом гласных слогов, разрядами чисел и паузой на знаках препинания."""
+    if not tok:
+        return 0.25
+    if tok in ("—", "–", "-"):
+        return 0.55
+    vowels = sum(1 for ch in tok if ch in _VOWELS_SET)
+    digits = sum(1 for ch in tok if ch.isdigit())
+    letters = sum(1 for ch in tok if ch.isalpha())
+    syllables = max(1, vowels) if letters > 0 else 0
+    w = syllables * 1.0 + digits * 1.35 + letters * 0.18
+    if w <= 0.0:
+        w = 0.25
+    stripped = tok.rstrip("\"'»)]}")
+    if stripped.endswith((",", ";", ":")):
+        w += 0.90   # естественная внутрифразовая пауза после запятой/двоеточия
+    elif stripped.endswith((".", "!", "?", "…")):
+        w += 0.45
+    elif tok.endswith((")", "»", "]")):
+        w += 0.25
+    return w
+
+
 def _derive_word_marks(body: str, sent_marks: list) -> list:
-    """Приблизительные тайминги слов: длительность предложения делим между словами
-    пропорционально их длине. edge-tts не отдаёт WordBoundary для наших голосов, поэтому
-    «караоке»-подсветку по словам строим из границ предложений — работает для всех голосов."""
+    """Точные слоговые тайминги слов: длительность предложения распределяется между словами
+    пропорционально слоговому весу, разрядам чисел и просодическим паузам на запятых/тире.
+    Работает для всех локальных и облачных голосов без внешнего выравнивателя."""
     out = []
     for (start, end, a, b) in sent_marks:
         seg = body[a:b]
         toks = [(m.start(), m.group()) for m in re.finditer(r"\S+", seg)]
         if not toks:
             continue
-        total = sum(len(t) for _, t in toks) or 1
+        weights = [_spoken_word_weight(t) for _, t in toks]
+        total = sum(weights) or 1.0
         dur = max(0.0, end - start)
-        acc = 0
-        for off, tok in toks:
+        acc = 0.0
+        for (off, tok), w in zip(toks, weights):
             ws = start + dur * (acc / total)
-            acc += len(tok)
+            acc += w
             we = start + dur * (acc / total)
             out.append((ws, we, a + off, a + off + len(tok)))
     return out

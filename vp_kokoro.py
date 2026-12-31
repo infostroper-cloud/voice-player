@@ -22,9 +22,9 @@ MP3_BITRATE = 128
 MAX_IPA_LEN = 480
 
 VOICE_LABELS = {
-    "★ Света HD — локальный (жен, Kokoro)": VOICE_PREFIX + "sveta",
-    "★ Маша HD — локальный (жен, Kokoro)": VOICE_PREFIX + "masha",
-    "★ Дима HD — локальный (муж, Kokoro)": VOICE_PREFIX + "dima",
+    "Света — на компьютере, женский (Kokoro)": VOICE_PREFIX + "sveta",
+    "Маша — на компьютере, женский (Kokoro)": VOICE_PREFIX + "masha",
+    "Дима — на компьютере, мужской (Kokoro)": VOICE_PREFIX + "dima",
 }
 
 _VOICE_FILES = {
@@ -135,11 +135,40 @@ class _KokoroRuG2P:
             parts.append(ph + term)
         return " ".join(p.strip() for p in parts if p.strip())
 
+    def _accent_safe(self, text: str) -> str:
+        """Безопасная расстановка ударений: режет длинные фразы на куски <= 240 символов,
+        чтобы DistilBERT в RUAccent не падал на превышении лимита 512 токенов."""
+        if not text:
+            return text
+        if len(text) <= 240:
+            try:
+                return self._accent.process_all(text)
+            except Exception:
+                return text
+        words = text.split(" ")
+        chunks, cur, cur_len = [], [], 0
+        for w in words:
+            if cur and cur_len + 1 + len(w) > 240:
+                chunks.append(" ".join(cur))
+                cur, cur_len = [w], len(w)
+            else:
+                cur.append(w)
+                cur_len += (1 if cur_len else 0) + len(w)
+        if cur:
+            chunks.append(" ".join(cur))
+        out = []
+        for ch in chunks:
+            try:
+                out.append(self._accent.process_all(ch))
+            except Exception:
+                out.append(ch)
+        return " ".join(out)
+
     def _text_to_ids_uncached(self, text: str) -> tuple:
         text = re.sub(r"(?m)^(\d{1,2})\.\s+", r"\1, ", text)  # «1. Текст» читаем плавно, без обрыва «Один.»
         spoken = vp_piper.speakable(text)
         bracketed = self._mod.RuG2P._brackets(spoken)
-        marked = self._mod._plus_to_acute(self._accent.process_all(bracketed))
+        marked = self._mod._plus_to_acute(self._accent_safe(bracketed))
         marked = self._mod.respell(marked.lower())
         ps = self._phonemize_espeak(marked)
         for old, new in self._mod.NORMALIZE.items():
@@ -185,7 +214,8 @@ def _get_engine(voice: str):
 
     onnx_key = str(onnx_path)
     if onnx_key not in _sessions:
-        _sessions.clear()  # держим в памяти одну ONNX-модель (~160 МБ FP16 / ~138 МБ INT8)
+        # Мужская и женская модели чередуются даже между предложениями двух
+        # воркеров. Их вытеснение здесь заставляло постоянно загружать 325 МБ.
         opts = ort.SessionOptions()
         opts.log_severity_level = 3
         opts.inter_op_num_threads = 1
@@ -201,10 +231,11 @@ def _get_engine(voice: str):
                 loaded_sess = None
         if loaded_sess is None:
             cpu_onnx_path, style_path = _ensure_assets(name, use_gpu=False)
-            onnx_key = str(cpu_onnx_path)
             loaded_sess = ort.InferenceSession(
-                onnx_key, sess_options=opts, providers=["CPUExecutionProvider"]
+                str(cpu_onnx_path), sess_options=opts, providers=["CPUExecutionProvider"]
             )
+        # Ключ запрошенной модели сохраняем и при CPU fallback: иначе следующий
+        # вызов повторяет неудачную инициализацию GPU и снова загружает CPU.
         _sessions[onnx_key] = loaded_sess
 
     if name not in _styles:
@@ -213,10 +244,49 @@ def _get_engine(voice: str):
     return _g2p, _sessions[onnx_key], _styles[name]
 
 
-def preload(voice: str) -> None:
-    """Скачать и загрузить модель Kokoro заранее."""
+_warmed_voices: set[str] = set()
+
+
+def is_model_cached(voice: str) -> bool:
+    """Проверить, скачаны ли файлы модели Kokoro на диск (чтобы прогрев не качал 325 МБ без спроса)."""
+    name = voice[len(VOICE_PREFIX):] if is_local(voice) else "sveta"
+    if name not in _VOICE_FILES:
+        return False
+    base_ok = all((KOKORO_DIR / f).is_file() and (KOKORO_DIR / f).stat().st_size > 0
+                  for f in ("ru_g2p.py", "tokenizer.json", "kokoro-config.json"))
+    if not base_ok:
+        return False
+    cpu_onnx, style_rel = _VOICE_FILES[name]
+    gpu_onnx, _ = _VOICE_FILES_GPU[name]
+    style_ok = (KOKORO_DIR / style_rel).is_file() and (KOKORO_DIR / style_rel).stat().st_size > 0
+    onnx_ok = any((KOKORO_DIR / rel).is_file() and (KOKORO_DIR / rel).stat().st_size > 0
+                  for rel in (cpu_onnx, gpu_onnx))
+    return style_ok and onnx_ok
+
+
+def preload(voice: str, *, run_warmup: bool = True) -> None:
+    """Загрузить модель Kokoro заранее и прогреть ядра ONNX/CUDA на коротком буфере (0.15с старт)."""
+    import numpy as np
+
     with _lock:
-        _get_engine(voice)
+        g2p, sess, style_pack = _get_engine(voice)
+        if not run_warmup or voice in _warmed_voices:
+            return
+        ids = g2p.text_to_ids("Ок.")[:16]
+    if ids:
+        try:
+            input_names = {i.name for i in sess.get_inputs()}
+            idx = min(max(len(ids) - 1, 0), len(style_pack) - 1)
+            feed = {
+                "input_ids": np.array([[0, *ids, 0]], dtype=np.int64),
+                "style": style_pack[idx][None],
+            }
+            if "speed" in input_names:
+                feed["speed"] = np.array([1.0], dtype=np.float32)
+            sess.run(None, feed)
+            _warmed_voices.add(voice)
+        except Exception:
+            pass
 
 
 def _split_ids(ids: list, limit: int = MAX_IPA_LEN) -> list:
@@ -227,9 +297,10 @@ def _split_ids(ids: list, limit: int = MAX_IPA_LEN) -> list:
 
 def _master_audio(audio, np):
     """Мягкая студийная обработка: убрать DC-offset, смягчить резкие высокие, выровнять громкость."""
+    if not np.isfinite(audio).all():
+        raise ValueError("Kokoro: модель вернула NaN/Inf; повреждённое аудио не сохранено")
     if audio.size < 4:
         return audio
-    audio = np.nan_to_num(audio, nan=0.0, posinf=1.0, neginf=-1.0)
     audio = audio - float(np.mean(audio))
     # Лёгкое сглаживание резких espeak-сибилянтов (>7 кГц при 24 кГц)
     smoothed = audio.copy()
@@ -243,49 +314,68 @@ def _master_audio(audio, np):
     return (np.tanh(smoothed * 1.15) / norm) * 0.90
 
 
-def synthesize(text: str, voice: str, mp3_path: Path) -> list:
-    """Синтезировать речь в mp3 и вернуть тайминги предложений [(start, end, sentence)]."""
+def synthesize(text: str, voice: str, mp3_path: Path, cancel_evt: threading.Event | None = None) -> list:
+    """Синтезировать речь в mp3, положить PCM в оперативный кэш и вернуть тайминги предложений."""
     import lameenc
     import numpy as np
 
+    try:
+        from vp_player import put_pcm_cache as _put_pcm
+    except Exception:
+        _put_pcm = None
+
     marks, pcm = [], bytearray()
+    f32_parts = []
     t = 0.0
+    speed_arr = np.array([1.0], dtype=np.float32)
+
+    with _lock:
+        g2p, sess, style_pack = _get_engine(voice)
+    input_names = {i.name for i in sess.get_inputs()}
+
     for sentence in vp_piper.split_sentences(text):
+        if cancel_evt is not None and cancel_evt.is_set():
+            raise RuntimeError("cancelled")
+        # Лок держим ТОЛЬКО на G2P (RUAccent + espeakbridge ~2–5 мс), а тяжёлый ONNX sess.run
+        # крутим без глобального лока — срочные реплики не ждут окончания длинного фонового куска!
         with _lock:
-            g2p, sess, style_pack = _get_engine(voice)
-            input_names = {i.name for i in sess.get_inputs()}
-            speed_arr = np.array([1.0], dtype=np.float32)
             ids = g2p.text_to_ids(sentence)
-            if not ids:
+        if not ids:
+            continue
+        start = t
+        for chunk_ids in _split_ids(ids):
+            if cancel_evt is not None and cancel_evt.is_set():
+                raise RuntimeError("cancelled")
+            idx = min(max(len(chunk_ids) - 1, 0), len(style_pack) - 1)
+            feed = {
+                "input_ids": np.array([[0, *chunk_ids, 0]], dtype=np.int64),
+                "style": style_pack[idx][None],
+            }
+            if "speed" in input_names:
+                feed["speed"] = speed_arr
+            audio = np.asarray(sess.run(None, feed)[0], dtype=np.float32).reshape(-1)
+            if audio.size == 0:
                 continue
-            start = t
-            for chunk_ids in _split_ids(ids):
-                idx = min(max(len(chunk_ids) - 1, 0), len(style_pack) - 1)
-                feed = {
-                    "input_ids": np.array([[0, *chunk_ids, 0]], dtype=np.int64),
-                    "style": style_pack[idx][None],
-                }
-                if "speed" in input_names:
-                    feed["speed"] = speed_arr
-                audio = np.asarray(sess.run(None, feed)[0], dtype=np.float32).reshape(-1)
-                if audio.size == 0:
-                    continue
-                audio = _master_audio(audio, np)
-                fade = min(96, audio.size // 4)
-                if fade > 1:
-                    ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
-                    audio = audio.copy()
-                    audio[:fade] *= ramp
-                    audio[-fade:] *= ramp[::-1]
-                audio_i16 = np.clip(audio * 32767.0, -32768.0, 32767.0).astype("<i2")
-                pcm += audio_i16.tobytes()
-                t += audio_i16.size / SAMPLE_RATE
-            if t > start:
-                marks.append((start, t, sentence))
-                pause_s = SENTENCE_PAUSE_S + (0.08 if sentence.rstrip().endswith(("?", "!")) else 0.0)
-                gap = int(pause_s * SAMPLE_RATE)
+            audio = _master_audio(audio, np)
+            fade = min(96, audio.size // 4)
+            if fade > 1:
+                ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                audio = audio.copy()
+                audio[:fade] *= ramp
+                audio[-fade:] *= ramp[::-1]
+            f32_parts.append(audio)
+            audio_i16 = np.clip(audio * 32767.0, -32768.0, 32767.0).astype("<i2")
+            pcm += audio_i16.tobytes()
+            t += audio_i16.size / SAMPLE_RATE
+        if t > start:
+            marks.append((start, t, sentence))
+            pause_s = SENTENCE_PAUSE_S + (0.08 if sentence.rstrip().endswith(("?", "!")) else 0.0)
+            gap = int(pause_s * SAMPLE_RATE)
+            if gap > 0:
+                f32_parts.append(np.zeros(gap, dtype=np.float32))
                 pcm += b"\0\0" * gap
                 t += gap / SAMPLE_RATE
+            _warmed_voices.add(voice)
 
     if not pcm:
         raise RuntimeError("в тексте нечего озвучить")
@@ -295,7 +385,12 @@ def synthesize(text: str, voice: str, mp3_path: Path) -> list:
     enc.set_in_sample_rate(SAMPLE_RATE)
     enc.set_channels(1)
     enc.set_quality(2)
-    tmp = mp3_path.with_name(mp3_path.name + ".tmp")
+    tmp = mp3_path.with_name(f"{mp3_path.name}.{threading.get_ident()}.tmp")
     tmp.write_bytes(bytes(enc.encode(bytes(pcm))) + bytes(enc.flush()))
     tmp.replace(mp3_path)
+    if _put_pcm is not None and f32_parts:
+        try:
+            _put_pcm(mp3_path, np.concatenate(f32_parts), SAMPLE_RATE, 1)
+        except Exception:
+            pass
     return marks

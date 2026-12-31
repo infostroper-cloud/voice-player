@@ -61,11 +61,13 @@ jobs:
 
       - name: Create DMG using hdiutil
         run: |
+          VER=$(tr -d '[:space:]' < VERSION)
           hdiutil create -volname "VoicePlayer" -srcfolder dmg_root -ov -format UDZO VoicePlayer.dmg
-          cp VoicePlayer.dmg VoicePlayer-1.2.0.dmg
+          cp VoicePlayer.dmg "VoicePlayer-${VER}.dmg"
 
       - name: Upload DMG to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload voice-player-v1.2.0 VoicePlayer.dmg VoicePlayer-1.2.0.dmg --clobber --repo infostroper-cloud/voice-player
+          VER=$(tr -d '[:space:]' < VERSION)
+          gh release upload "voice-player-v${VER}" VoicePlayer.dmg "VoicePlayer-${VER}.dmg" --clobber --repo infostroper-cloud/voice-player

@@ -49,7 +49,8 @@ def parse_blocks(raw: str) -> list:
             j = i + 1
             while j < n and not re.match(r"\s*```", lines[j]):
                 j += 1
-            blocks.append({"style": "code", "source": "", "display": "\n".join(lines[i + 1:j])})
+            blocks.append({"style": "code", "source": "\n".join(lines[i:min(j + 1, n)]),
+                           "display": "\n".join(lines[i + 1:j])})
             i = j + 1
             continue
         if "|" in line and i + 1 < n and is_sep_line(lines[i + 1]):
@@ -169,7 +170,8 @@ def document_segments(text: str, raw: str, clean: Callable[[str], str]) -> list:
             segs.append(_text_seg(cursor, cursor, shown, block["style"], spans, []))
             continue
         end = idx + len(spoken)
-        segs.append(_text_seg(idx, end, shown, block["style"], spans, align(spoken, shown)))
+        seg_map = [] if block["style"] == "code" else align(spoken, shown)
+        segs.append(_text_seg(idx, end, shown, block["style"], spans, seg_map))
         covered += len(spoken)
         cursor = end
     if not segs or (text.strip() and covered < len(text.strip()) * MIN_COVERAGE):

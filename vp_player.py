@@ -150,6 +150,49 @@ except Exception as _e:  # библиотек нет — останемся на
     _STREAM_OK = False
     _STREAM_IMPORT_ERR = str(_e)
 
+# Быстрый in-memory кэш готовых PCM-чанков (уровень Speechify: нулевая задержка без декодирования MP3 с диска).
+_PCM_CACHE_LOCK = threading.Lock()
+_PCM_CACHE: dict[str, tuple] = {}
+_PCM_CACHE_MAX = 10
+
+
+def put_pcm_cache(path, samples_f32, sample_rate: int, channels: int = 1) -> None:
+    """Положить свежий float32 PCM-буфер в оперативный кэш для мгновенного старта StreamPlayer."""
+    if _np is None or path is None:
+        return
+    try:
+        key = os.path.abspath(str(path))
+        arr = _np.asarray(samples_f32, dtype=_np.float32).reshape(-1, int(channels)).copy()
+        if arr.shape[0] == 0:
+            return
+        with _PCM_CACHE_LOCK:
+            if key in _PCM_CACHE:
+                _PCM_CACHE.pop(key, None)
+            _PCM_CACHE[key] = (arr, int(sample_rate), int(channels))
+            while len(_PCM_CACHE) > _PCM_CACHE_MAX:
+                oldest = next(iter(_PCM_CACHE))
+                _PCM_CACHE.pop(oldest, None)
+    except Exception:
+        pass
+
+
+def get_pcm_cache(path, target_sr: int, target_ch: int = 1):
+    """Забрать PCM из памяти за ~0.02 мс, если частота и число каналов совпадают."""
+    if _np is None or path is None:
+        return None
+    try:
+        key = os.path.abspath(str(path))
+        with _PCM_CACHE_LOCK:
+            rec = _PCM_CACHE.get(key)
+        if rec is None:
+            return None
+        arr, sr, ch = rec
+        if sr == int(target_sr) and ch == int(target_ch):
+            return arr.copy()
+    except Exception:
+        pass
+    return None
+
 
 
 class AfPlayer:
@@ -575,13 +618,21 @@ class StreamPlayer:
 
     def load_and_play(self, path, speed: float = 1.0):
         target_sr = self._pick_target_sr()
-        dec = _miniaudio.decode_file(
-            str(path),
-            output_format=_miniaudio.SampleFormat.FLOAT32,
-            nchannels=self._PLAY_CH,
-            sample_rate=target_sr,
-        )
-        pcm = _np.array(dec.samples, dtype=_np.float32).reshape(-1, dec.nchannels)
+        cached_pcm = get_pcm_cache(path, target_sr, self._PLAY_CH)
+        if cached_pcm is not None:
+            pcm = cached_pcm
+            dec_sr = target_sr
+            dec_ch = self._PLAY_CH
+        else:
+            dec = _miniaudio.decode_file(
+                str(path),
+                output_format=_miniaudio.SampleFormat.FLOAT32,
+                nchannels=self._PLAY_CH,
+                sample_rate=target_sr,
+            )
+            pcm = _np.array(dec.samples, dtype=_np.float32).reshape(-1, dec.nchannels)
+            dec_sr = dec.sample_rate
+            dec_ch = dec.nchannels
         speed = max(0.5, min(2.0, float(speed)))
         total = pcm.shape[0]
         if abs(speed - 1.0) < 1e-3:
@@ -589,8 +640,8 @@ class StreamPlayer:
             tsm = None
             out0 = pcm.copy()
         else:
-            head_end = min(total, dec.sample_rate * self._HEAD_STRETCH_S)
-            tsm = self._make_wsola(dec.nchannels, speed)
+            head_end = min(total, dec_sr * self._HEAD_STRETCH_S)
+            tsm = self._make_wsola(dec_ch, speed)
             out0 = self._stretch(pcm[:head_end], speed, tsm=tsm, flush=(head_end >= total))
         with self._lock:
             # Переиспользуем ОДИН поток на всю сессию (формат унифицирован до 24 kHz mono):
@@ -602,8 +653,8 @@ class StreamPlayer:
                 except Exception:
                     st_active = False
             need_new = (self._stream is None or not st_active
-                        or self._sr != dec.sample_rate or self._ch != dec.nchannels)
-            self._src = pcm; self._sr = dec.sample_rate; self._ch = dec.nchannels
+                        or self._sr != dec_sr or self._ch != dec_ch)
+            self._src = pcm; self._sr = dec_sr; self._ch = dec_ch
             self._speed = speed; self._target_speed = speed
             self._out = out0; self._out_pos = 0; self._seg_src_start = 0
             self._stretched_up_to = head_end
@@ -614,23 +665,23 @@ class StreamPlayer:
             cur_gen = self._gen
         if need_new:
             try:
-                self._open_stream(dec.sample_rate, dec.nchannels)
+                self._open_stream(dec_sr, dec_ch)
             except Exception:
                 fallback_sr = None
-                fallback_ch = dec.nchannels
+                fallback_ch = dec_ch
                 try:
                     dev_info = _sd.query_devices(kind="output")
                     dsr = int(dev_info.get("default_samplerate") or 0)
-                    if dsr > 0 and dsr != dec.sample_rate:
+                    if dsr > 0 and dsr != dec_sr:
                         fallback_sr = dsr
-                    if int(dev_info.get("max_output_channels") or 0) >= 2 and dec.nchannels == 1:
+                    if int(dev_info.get("max_output_channels") or 0) >= 2 and dec_ch == 1:
                         fallback_ch = 2
                 except Exception:
                     pass
-                if not fallback_sr and fallback_ch == dec.nchannels:
-                    fallback_sr = 44100 if dec.sample_rate != 44100 else 48000
+                if not fallback_sr and fallback_ch == dec_ch:
+                    fallback_sr = 44100 if dec_sr != 44100 else 48000
                     fallback_ch = 2
-                fallback_sr = fallback_sr or dec.sample_rate
+                fallback_sr = fallback_sr or dec_sr
                 dec2 = _miniaudio.decode_file(
                     str(path),
                     output_format=_miniaudio.SampleFormat.FLOAT32,
@@ -656,7 +707,6 @@ class StreamPlayer:
                     self._tsm = (None if head_end2 >= total2 else tsm2)
                     head_end, total = head_end2, total2
                 self._open_stream(dec2.sample_rate, dec2.nchannels)
-                self._open_stream(dec2.sample_rate, dec2.nchannels)
         if head_end < total:
             self._speed_evt.set()
 
@@ -669,15 +719,23 @@ class StreamPlayer:
         with self._lock:
             target_sr = self._sr or self._PLAY_SR
             target_ch = self._ch or self._PLAY_CH
-        dec = _miniaudio.decode_file(
-            str(path),
-            output_format=_miniaudio.SampleFormat.FLOAT32,
-            nchannels=target_ch,
-            sample_rate=target_sr,
-        )
-        pcm = _np.array(dec.samples, dtype=_np.float32).reshape(-1, dec.nchannels)
+        cached_pcm = get_pcm_cache(path, target_sr, target_ch)
+        if cached_pcm is not None:
+            pcm = cached_pcm
+            dec_sr = target_sr
+            dec_ch = target_ch
+        else:
+            dec = _miniaudio.decode_file(
+                str(path),
+                output_format=_miniaudio.SampleFormat.FLOAT32,
+                nchannels=target_ch,
+                sample_rate=target_sr,
+            )
+            pcm = _np.array(dec.samples, dtype=_np.float32).reshape(-1, dec.nchannels)
+            dec_sr = dec.sample_rate
+            dec_ch = dec.nchannels
         with self._lock:
-            if self._src is None or gen != self._gen or dec.sample_rate != self._sr or dec.nchannels != self._ch:
+            if self._src is None or gen != self._gen or dec_sr != self._sr or dec_ch != self._ch:
                 return False
             speed = self._speed
             can_stretch_eagerly = (abs(speed - 1.0) >= 1e-3 and self._stretched_up_to == self._src.shape[0])

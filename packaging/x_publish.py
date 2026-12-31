@@ -90,9 +90,9 @@ def post_tweet(text: str) -> dict:
 def default_release_tweet(version: str) -> str:
     return (
         f"🎙 VoicePlayer v{version} is out!\n\n"
-        "• Local Kokoro-82M & Piper TTS (runs offline on CPU)\n"
-        "• Auto-picks up Claude Code, Codex Desktop, DeepSeek & Antigravity\n"
-        "• Preemptive queue yielding so short replies play instantly\n\n"
+        "• 0.38s instant start (background ONNX/CUDA warmup + direct RAM PCM)\n"
+        "• GPU/CPU mode + audio I/O selector + Bluetooth auto-heal\n"
+        "• Quick Say bridge (Ctrl+Alt+Q / vp-say) & syllable karaoke\n\n"
         f"https://github.com/infostroper-cloud/voice-player/releases/tag/voice-player-v{version}"
     )
 

@@ -292,20 +292,36 @@ def _voice_obj(voice: str):
     return _loaded[voice]
 
 
+def is_model_cached(voice: str) -> bool:
+    if not is_local(voice):
+        return False
+    model = voice[len(VOICE_PREFIX):]
+    path = VOICES_DIR / f"{model}.onnx"
+    cfg = Path(str(path) + ".json")
+    return path.is_file() and path.stat().st_size > 0 and cfg.is_file() and cfg.stat().st_size > 0
+
+
 def preload(voice: str) -> None:
-    """Загрузить голос заранее, чтобы первая реплика не ждала несколько секунд."""
+    """Загрузить голос заранее и выполнить микро-прогрев ONNX, чтобы первая реплика не ждала."""
     with _lock:
-        _voice_obj(voice)
+        eng = _voice_obj(voice)
+        try:
+            for _ in eng.synthesize("ок"):
+                break
+        except Exception:
+            pass
 
 
-def synthesize(text: str, voice: str, mp3_path: Path) -> list:
-    """Записать mp3, вернуть тайминги предложений [(начало, конец, исходный текст)]."""
+def synthesize(text: str, voice: str, mp3_path: Path, cancel_evt: threading.Event | None = None) -> list:
+    """Записать mp3, положить PCM в кэш и вернуть тайминги предложений [(начало, конец, исходный текст)]."""
     import lameenc
     marks, pcm = [], bytearray()
     t, rate = 0.0, 22050
     with _lock:
         engine = _voice_obj(voice)
         for sentence in split_sentences(text):
+            if cancel_evt is not None and cancel_evt.is_set():
+                raise RuntimeError("cancelled")
             start = t
             for chunk in engine.synthesize(speakable(sentence)):
                 rate = chunk.sample_rate
@@ -323,7 +339,14 @@ def synthesize(text: str, voice: str, mp3_path: Path) -> list:
     enc.set_in_sample_rate(rate)
     enc.set_channels(1)
     enc.set_quality(2)
-    tmp = mp3_path.with_name(mp3_path.name + ".tmp")
+    tmp = mp3_path.with_name(f"{mp3_path.name}.{threading.get_ident()}.tmp")
     tmp.write_bytes(bytes(enc.encode(bytes(pcm))) + bytes(enc.flush()))
     tmp.replace(mp3_path)
+    try:
+        import numpy as _np
+        from vp_player import put_pcm_cache as _put_pcm
+        arr_f32 = _np.frombuffer(bytes(pcm), dtype="<i2").astype(_np.float32) / 32768.0
+        _put_pcm(mp3_path, arr_f32, rate, 1)
+    except Exception:
+        pass
     return marks

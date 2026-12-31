@@ -258,7 +258,7 @@ class RenderParts(unittest.TestCase):
         self.assertEqual(item.parts_done, [full])
         self.assertEqual(item.parts_fed, 1)
 
-    def test_no_audio_received_retries_three_times_and_recovers(self):
+    def test_no_audio_received_stops_without_repeated_waits(self):
         attempts = {"n": 0}
         orig_sleep = self.app.vp_tts.time.sleep
 
@@ -283,9 +283,9 @@ class RenderParts(unittest.TestCase):
         finally:
             self.app.vp_tts.time.sleep = orig_sleep
 
-        self.assertEqual(attempts["n"], 3)
-        self.assertTrue(item.audio_ready)
-        self.assertIsNone(item.audio_error)
+        self.assertEqual(attempts["n"], 1)
+        self.assertFalse(item.audio_ready)
+        self.assertIn("NoAudioReceived", item.audio_error)
 
 
 class Integrations(unittest.TestCase):
