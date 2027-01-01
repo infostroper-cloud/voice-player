@@ -30,7 +30,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq python3-tk libportaudio2
+          sudo apt-get install -y -qq python3-tk libportaudio2 xvfb
 
       - name: Install Python dependencies
         run: |
@@ -39,7 +39,11 @@ jobs:
 
       - name: Run unit test suite
         run: |
-          python -m unittest discover tests
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a python -m unittest discover tests
+          else
+            python -m unittest discover tests
+          fi
 
       - name: Test Unix Installer and Uninstaller Lifecycle
         run: |
